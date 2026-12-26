@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_tile_continue"
+        android:shortcutId="open_headset"
+        android:shortcutShortLabel="@string/shortcut_open_vr">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="io.playervrz.app.ui.MainActivity"
+            android:targetPackage="io.playervrz.app">
+            <extra android:name="start_tab" android:value="headset" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_tile_continue"
+        android:shortcutId="open_sources"
+        android:shortcutShortLabel="@string/shortcut_open_sources">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="io.playervrz.app.ui.MainActivity"
+            android:targetPackage="io.playervrz.app">
+            <extra android:name="start_tab" android:value="sources" />
+        </intent>
+    </shortcut>
+</shortcuts>

@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "PlayerVRZ",
+  "description": "Projeto Android nativo (Kotlin + Jetpack Compose + Media3 + OpenGL ES) de player VR sem anúncios, com compilação automática de APK via GitHub Actions e prévia interativa da interface.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

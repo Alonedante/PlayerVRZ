@@ -1,0 +1,1016 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    android:versionCode="300"
+    android:versionName="4.15.6"
+    android:compileSdkVersion="37"
+    android:compileSdkVersionCodename="17"
+    android:requiredSplitTypes="base__abi,base__density"
+    android:splitTypes=""
+    package="app.ellipse.vrplayer"
+    platformBuildVersionCode="37"
+    platformBuildVersionName="17">
+    <uses-sdk
+        android:minSdkVersion="32"
+        android:targetSdkVersion="36"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-permission android:name="android.permission.VIBRATE"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32"/>
+    <uses-permission android:name="android.permission.MANAGE_MEDIA"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-feature
+        android:glEsVersion="0x30000"
+        android:required="true"/>
+    <uses-feature
+        android:name="android.hardware.sensor.accelerometer"
+        android:required="true"/>
+    <uses-feature
+        android:name="android.hardware.sensor.gyroscope"
+        android:required="false"/>
+    <uses-feature
+        android:name="android.hardware.camera.any"
+        android:required="false"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS"/>
+    <queries>
+        <package android:name="app.ellipse.converter"/>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <category android:name="android.intent.category.BROWSABLE"/>
+            <data android:scheme="https"/>
+        </intent>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.INSERT"/>
+            <data android:mimeType="vnd.android.cursor.dir/event"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="sms"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.DIAL"/>
+            <data android:path="tel:"/>
+        </intent>
+        <package android:name="com.android.vending"/>
+        <intent>
+            <action android:name="com.android.vending.billing.InAppBillingService.BIND"/>
+        </intent>
+        <intent>
+            <action android:name="com.google.android.apps.play.billingtestcompanion.BillingOverrideService.BIND"/>
+        </intent>
+    </queries>
+    <uses-permission android:name="android.permission.NFC"/>
+    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
+    <uses-permission android:name="android.permission.USE_FINGERPRINT"/>
+    <uses-permission android:name="com.google.android.gms.permission.AD_ID"/>
+    <uses-permission android:name="android.permission.ACCESS_ADSERVICES_AD_ID"/>
+    <uses-permission android:name="android.permission.ACCESS_ADSERVICES_ATTRIBUTION"/>
+    <uses-permission android:name="android.permission.ACCESS_ADSERVICES_TOPICS"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <uses-permission android:name="com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE"/>
+    <uses-permission android:name="com.google.android.c2dm.permission.RECEIVE"/>
+    <uses-permission android:name="com.android.vending.BILLING"/>
+    <uses-permission android:name="com.google.android.providers.gsf.permission.READ_GSERVICES"/>
+    <permission
+        android:name="app.ellipse.vrplayer.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+        android:protectionLevel="signature"/>
+    <uses-permission android:name="app.ellipse.vrplayer.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"/>
+    <application
+        android:theme="@style/Theme.VRMediaPlayer"
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:name="com.pairip.application.Application"
+        android:allowBackup="false"
+        android:largeHeap="true"
+        android:supportsRtl="true"
+        android:extractNativeLibs="false"
+        android:fullBackupContent="@xml/backup_rules"
+        android:usesCleartextTraffic="true"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:appComponentFactory="androidx.core.app.CoreComponentFactory"
+        android:gwpAsanMode="always"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:localeConfig="@xml/locales_config">
+        <meta-data
+            android:name="com.google.android.gms.ads.APPLICATION_ID"
+            android:value="ca-app-pub-5378715674394205~1783707141"/>
+        <meta-data
+            android:name="firebase_analytics_collection_enabled"
+            android:value="false"/>
+        <profileable android:shell="true"/>
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:exported="false"
+            android:authorities="app.ellipse.vrplayer.androidx-startup">
+            <meta-data
+                android:name="androidx.emoji2.text.EmojiCompatInitializer"
+                android:value="androidx.startup"/>
+            <meta-data
+                android:name="androidx.lifecycle.ProcessLifecycleInitializer"
+                android:value="androidx.startup"/>
+            <meta-data
+                android:name="androidx.profileinstaller.ProfileInstallerInitializer"
+                android:value="androidx.startup"/>
+        </provider>
+        <activity
+            android:name="app.vrmedia.player.ui.MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="stateHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <activity
+            android:label="@string/onboarding_title"
+            android:name="app.vrmedia.player.ui.OnboardingActivity"
+            android:exported="false"/>
+        <activity
+            android:label="@string/media_source_title"
+            android:name="app.vrmedia.player.ui.MediaSourceActivity"
+            android:exported="false"/>
+        <activity
+            android:theme="@style/Theme.VRMediaPlayer.Fullscreen"
+            android:name="app.vrmedia.player.ui.OfflineQrScannerActivity"
+            android:exported="false"/>
+        <activity
+            android:label="@string/headset_setup_title"
+            android:name="app.vrmedia.player.ui.HeadsetSetupActivity"
+            android:exported="false"
+            android:parentActivityName="app.vrmedia.player.ui.MainActivity"/>
+        <activity
+            android:theme="@style/Theme.VRMediaPlayer.Fullscreen"
+            android:name="app.vrmedia.player.vr.VrPlayerActivity"
+            android:exported="false"
+            android:screenOrientation="landscape"
+            android:configChanges="density|smallestScreenSize|screenSize|uiMode|screenLayout|orientation|navigation|keyboardHidden"
+            android:resizeableActivity="false">
+            <property
+                android:name="android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY"
+                android:value="true"/>
+        </activity>
+        <activity
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:name="app.vrmedia.player.vr.VrRelaunchActivity"
+            android:exported="false"
+            android:process=":relaunch"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true"/>
+        <activity
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:label="VR Player"
+            android:name="app.vrmedia.player.session.InstallProblemActivity"
+            android:exported="false"
+            android:process=":notice"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true"/>
+        <activity
+            android:theme="@style/Theme.VRMediaPlayer.Fullscreen"
+            android:name="app.vrmedia.player.ui.PlaybackContinuationActivity"
+            android:exported="false"/>
+        <activity
+            android:theme="@style/Theme.VRMediaPlayer.Fullscreen"
+            android:name="app.vrmedia.player.ui.ExternalOpenActivity"
+            android:exported="true"
+            android:configChanges="smallestScreenSize|screenSize|screenLayout|orientation|keyboardHidden">
+            <intent-filter android:label="@string/app_name">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="content"/>
+                <data android:scheme="http"/>
+                <data android:scheme="https"/>
+                <data android:scheme="rtsp"/>
+                <data android:scheme="rtsps"/>
+                <data android:mimeType="video/*"/>
+                <data android:mimeType="application/x-mpegurl"/>
+                <data android:mimeType="application/vnd.apple.mpegurl"/>
+                <data android:mimeType="application/dash+xml"/>
+            </intent-filter>
+            <intent-filter android:label="@string/app_name">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="content"/>
+                <data android:host="*"/>
+                <data android:mimeType="application/octet-stream"/>
+                <data android:pathSuffix=".mkv"/>
+                <data android:pathPattern=".*\\.mkv"/>
+                <data android:pathPattern=".*\\..*\\.mkv"/>
+                <data android:pathPattern=".*\\..*\\..*\\.mkv"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.mkv"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.mkv"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.mkv"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.mkv"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.mkv"/>
+                <data android:pathSuffix=".MKV"/>
+                <data android:pathPattern=".*\\.MKV"/>
+                <data android:pathPattern=".*\\..*\\.MKV"/>
+                <data android:pathPattern=".*\\..*\\..*\\.MKV"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.MKV"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.MKV"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.MKV"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.MKV"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.MKV"/>
+                <data android:pathSuffix=".mp4"/>
+                <data android:pathPattern=".*\\.mp4"/>
+                <data android:pathPattern=".*\\..*\\.mp4"/>
+                <data android:pathPattern=".*\\..*\\..*\\.mp4"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.mp4"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.mp4"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.mp4"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.mp4"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.mp4"/>
+                <data android:pathSuffix=".MP4"/>
+                <data android:pathPattern=".*\\.MP4"/>
+                <data android:pathPattern=".*\\..*\\.MP4"/>
+                <data android:pathPattern=".*\\..*\\..*\\.MP4"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.MP4"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.MP4"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.MP4"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.MP4"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.MP4"/>
+                <data android:pathSuffix=".webm"/>
+                <data android:pathPattern=".*\\.webm"/>
+                <data android:pathPattern=".*\\..*\\.webm"/>
+                <data android:pathPattern=".*\\..*\\..*\\.webm"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.webm"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.webm"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.webm"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.webm"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.webm"/>
+                <data android:pathSuffix=".WEBM"/>
+                <data android:pathPattern=".*\\.WEBM"/>
+                <data android:pathPattern=".*\\..*\\.WEBM"/>
+                <data android:pathPattern=".*\\..*\\..*\\.WEBM"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.WEBM"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.WEBM"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.WEBM"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.WEBM"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.WEBM"/>
+                <data android:pathSuffix=".mov"/>
+                <data android:pathPattern=".*\\.mov"/>
+                <data android:pathPattern=".*\\..*\\.mov"/>
+                <data android:pathPattern=".*\\..*\\..*\\.mov"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.mov"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.mov"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.mov"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.mov"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.mov"/>
+                <data android:pathSuffix=".MOV"/>
+                <data android:pathPattern=".*\\.MOV"/>
+                <data android:pathPattern=".*\\..*\\.MOV"/>
+                <data android:pathPattern=".*\\..*\\..*\\.MOV"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.MOV"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.MOV"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.MOV"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.MOV"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.MOV"/>
+                <data android:pathSuffix=".avi"/>
+                <data android:pathPattern=".*\\.avi"/>
+                <data android:pathPattern=".*\\..*\\.avi"/>
+                <data android:pathPattern=".*\\..*\\..*\\.avi"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.avi"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.avi"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.avi"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.avi"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.avi"/>
+                <data android:pathSuffix=".AVI"/>
+                <data android:pathPattern=".*\\.AVI"/>
+                <data android:pathPattern=".*\\..*\\.AVI"/>
+                <data android:pathPattern=".*\\..*\\..*\\.AVI"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.AVI"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.AVI"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.AVI"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.AVI"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.AVI"/>
+                <data android:pathSuffix=".ts"/>
+                <data android:pathPattern=".*\\.ts"/>
+                <data android:pathPattern=".*\\..*\\.ts"/>
+                <data android:pathPattern=".*\\..*\\..*\\.ts"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.ts"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.ts"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.ts"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.ts"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.ts"/>
+                <data android:pathSuffix=".TS"/>
+                <data android:pathPattern=".*\\.TS"/>
+                <data android:pathPattern=".*\\..*\\.TS"/>
+                <data android:pathPattern=".*\\..*\\..*\\.TS"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.TS"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.TS"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.TS"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.TS"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.TS"/>
+                <data android:pathSuffix=".m3u8"/>
+                <data android:pathPattern=".*\\.m3u8"/>
+                <data android:pathPattern=".*\\..*\\.m3u8"/>
+                <data android:pathPattern=".*\\..*\\..*\\.m3u8"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.m3u8"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.m3u8"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.m3u8"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.m3u8"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.m3u8"/>
+                <data android:pathSuffix=".M3U8"/>
+                <data android:pathPattern=".*\\.M3U8"/>
+                <data android:pathPattern=".*\\..*\\.M3U8"/>
+                <data android:pathPattern=".*\\..*\\..*\\.M3U8"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.M3U8"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.M3U8"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.M3U8"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.M3U8"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.M3U8"/>
+            </intent-filter>
+            <intent-filter android:label="@string/app_name">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="content"/>
+                <data android:host="*"/>
+                <data android:pathSuffix=".mkv"/>
+                <data android:pathPattern=".*\\.mkv"/>
+                <data android:pathPattern=".*\\..*\\.mkv"/>
+                <data android:pathPattern=".*\\..*\\..*\\.mkv"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.mkv"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.mkv"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.mkv"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.mkv"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.mkv"/>
+                <data android:pathSuffix=".MKV"/>
+                <data android:pathPattern=".*\\.MKV"/>
+                <data android:pathPattern=".*\\..*\\.MKV"/>
+                <data android:pathPattern=".*\\..*\\..*\\.MKV"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.MKV"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.MKV"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.MKV"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.MKV"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.MKV"/>
+                <data android:pathSuffix=".mp4"/>
+                <data android:pathPattern=".*\\.mp4"/>
+                <data android:pathPattern=".*\\..*\\.mp4"/>
+                <data android:pathPattern=".*\\..*\\..*\\.mp4"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.mp4"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.mp4"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.mp4"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.mp4"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.mp4"/>
+                <data android:pathSuffix=".MP4"/>
+                <data android:pathPattern=".*\\.MP4"/>
+                <data android:pathPattern=".*\\..*\\.MP4"/>
+                <data android:pathPattern=".*\\..*\\..*\\.MP4"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.MP4"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.MP4"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.MP4"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.MP4"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.MP4"/>
+                <data android:pathSuffix=".webm"/>
+                <data android:pathPattern=".*\\.webm"/>
+                <data android:pathPattern=".*\\..*\\.webm"/>
+                <data android:pathPattern=".*\\..*\\..*\\.webm"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.webm"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.webm"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.webm"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.webm"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.webm"/>
+                <data android:pathSuffix=".WEBM"/>
+                <data android:pathPattern=".*\\.WEBM"/>
+                <data android:pathPattern=".*\\..*\\.WEBM"/>
+                <data android:pathPattern=".*\\..*\\..*\\.WEBM"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.WEBM"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.WEBM"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.WEBM"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.WEBM"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.WEBM"/>
+                <data android:pathSuffix=".mov"/>
+                <data android:pathPattern=".*\\.mov"/>
+                <data android:pathPattern=".*\\..*\\.mov"/>
+                <data android:pathPattern=".*\\..*\\..*\\.mov"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.mov"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.mov"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.mov"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.mov"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.mov"/>
+                <data android:pathSuffix=".MOV"/>
+                <data android:pathPattern=".*\\.MOV"/>
+                <data android:pathPattern=".*\\..*\\.MOV"/>
+                <data android:pathPattern=".*\\..*\\..*\\.MOV"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.MOV"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.MOV"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.MOV"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.MOV"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.MOV"/>
+                <data android:pathSuffix=".avi"/>
+                <data android:pathPattern=".*\\.avi"/>
+                <data android:pathPattern=".*\\..*\\.avi"/>
+                <data android:pathPattern=".*\\..*\\..*\\.avi"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.avi"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.avi"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.avi"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.avi"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.avi"/>
+                <data android:pathSuffix=".AVI"/>
+                <data android:pathPattern=".*\\.AVI"/>
+                <data android:pathPattern=".*\\..*\\.AVI"/>
+                <data android:pathPattern=".*\\..*\\..*\\.AVI"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.AVI"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.AVI"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.AVI"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.AVI"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.AVI"/>
+                <data android:pathSuffix=".ts"/>
+                <data android:pathPattern=".*\\.ts"/>
+                <data android:pathPattern=".*\\..*\\.ts"/>
+                <data android:pathPattern=".*\\..*\\..*\\.ts"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.ts"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.ts"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.ts"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.ts"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.ts"/>
+                <data android:pathSuffix=".TS"/>
+                <data android:pathPattern=".*\\.TS"/>
+                <data android:pathPattern=".*\\..*\\.TS"/>
+                <data android:pathPattern=".*\\..*\\..*\\.TS"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.TS"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.TS"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.TS"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.TS"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.TS"/>
+                <data android:pathSuffix=".m3u8"/>
+                <data android:pathPattern=".*\\.m3u8"/>
+                <data android:pathPattern=".*\\..*\\.m3u8"/>
+                <data android:pathPattern=".*\\..*\\..*\\.m3u8"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.m3u8"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.m3u8"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.m3u8"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.m3u8"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.m3u8"/>
+                <data android:pathSuffix=".M3U8"/>
+                <data android:pathPattern=".*\\.M3U8"/>
+                <data android:pathPattern=".*\\..*\\.M3U8"/>
+                <data android:pathPattern=".*\\..*\\..*\\.M3U8"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.M3U8"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.M3U8"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.M3U8"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.M3U8"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.M3U8"/>
+            </intent-filter>
+            <intent-filter android:label="@string/share_target_label">
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="text/plain"/>
+                <data android:mimeType="video/*"/>
+            </intent-filter>
+        </activity>
+        <activity
+            android:theme="@style/Theme.VRMediaPlayer.Fullscreen"
+            android:name="app.vrmedia.player.ui.RegularPlayerActivity"
+            android:exported="false"
+            android:configChanges="density|smallestScreenSize|screenSize|uiMode|screenLayout|orientation|keyboardHidden|keyboard"
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"/>
+        <activity
+            android:theme="@style/Theme.VRMediaPlayer.Fullscreen"
+            android:label="@string/title_youtube_player"
+            android:name="app.vrmedia.player.web.YouTubePlayerActivity"
+            android:exported="false"
+            android:configChanges="screenSize|orientation|keyboardHidden"
+            android:resizeableActivity="true"/>
+        <activity
+            android:label="@string/ad_gate_title"
+            android:name="app.vrmedia.player.monetization.AdGateActivity"
+            android:exported="false"
+            android:configChanges="smallestScreenSize|screenSize|uiMode|screenLayout|orientation|keyboardHidden|keyboard"/>
+        <activity
+            android:label="@string/settings_licenses"
+            android:name="app.vrmedia.player.ui.LicensesActivity"
+            android:exported="false"/>
+        <activity
+            android:label="@string/screen_calibration_title"
+            android:name="app.vrmedia.player.ui.ScreenCalibrationActivity"
+            android:exported="false"
+            android:screenOrientation="landscape">
+            <property
+                android:name="android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY"
+                android:value="true"/>
+        </activity>
+        <activity
+            android:theme="@style/Theme.VRMediaPlayer.Settings"
+            android:label="@string/title_settings"
+            android:name="app.vrmedia.player.ui.SettingsActivity"
+            android:exported="false"
+            android:parentActivityName="app.vrmedia.player.ui.MainActivity"/>
+        <activity
+            android:label="@string/privacy_title"
+            android:name="app.vrmedia.player.ui.PrivacyPolicyActivity"
+            android:exported="false"
+            android:parentActivityName="app.vrmedia.player.ui.SettingsActivity"/>
+        <activity
+            android:label="@string/settings_search_title"
+            android:name="app.vrmedia.player.ui.SettingsSearchActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
+            android:parentActivityName="app.vrmedia.player.ui.SettingsActivity"/>
+        <activity
+            android:label="@string/controller_setup_title"
+            android:name="app.vrmedia.player.ui.ControllerSetupActivity"
+            android:exported="false"
+            android:parentActivityName="app.vrmedia.player.ui.SettingsActivity"/>
+        <activity
+            android:label="@string/mouse_setup_title"
+            android:name="app.vrmedia.player.ui.MouseSetupActivity"
+            android:exported="false"
+            android:parentActivityName="app.vrmedia.player.ui.SettingsActivity"/>
+        <activity
+            android:label="@string/browser_manage_site_data"
+            android:name="app.vrmedia.player.ui.BrowserDataActivity"
+            android:exported="false"
+            android:process=":browser"
+            android:parentActivityName="app.vrmedia.player.ui.SettingsActivity"/>
+        <activity
+            android:label="@string/browser_manage_site_data"
+            android:name="app.vrmedia.player.ui.MainProcessBrowserDataActivity"
+            android:exported="false"
+            android:parentActivityName="app.vrmedia.player.ui.SettingsActivity"/>
+        <activity
+            android:label="@string/queue_title"
+            android:name="app.vrmedia.player.ui.PlaybackQueueActivity"
+            android:exported="false"
+            android:parentActivityName="app.vrmedia.player.ui.MainActivity"/>
+        <activity
+            android:label="@string/network_library_title"
+            android:name="app.vrmedia.player.ui.NetworkLibraryActivity"
+            android:exported="false"
+            android:parentActivityName="app.vrmedia.player.ui.MainActivity"/>
+        <activity
+            android:label="@string/party_title"
+            android:name="app.vrmedia.player.ui.WatchPartyActivity"
+            android:exported="false"
+            android:parentActivityName="app.vrmedia.player.ui.MainActivity"/>
+        <activity
+            android:name="app.vrmedia.player.ui.OfflineDownloadsActivity"
+            android:exported="false"/>
+        <service
+            android:name="app.vrmedia.player.download.OfflineDownloadJob"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="true"/>
+        <service
+            android:name="app.vrmedia.player.download.DeviceSaveJob"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="true"/>
+        <receiver
+            android:name="app.vrmedia.player.download.DeviceSaveCancelReceiver"
+            android:exported="false"/>
+        <receiver
+            android:name="app.vrmedia.player.download.OfflineDownloadPauseReceiver"
+            android:exported="false"/>
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:enabled="@bool/enable_system_foreground_service_default"
+            android:exported="false"
+            android:directBootAware="false"
+            android:foregroundServiceType="dataSync"/>
+        <activity
+            android:name="app.vrmedia.player.session.PrivateSessionActivity"
+            android:exported="false"/>
+        <activity
+            android:name="app.vrmedia.player.session.AppLockActivity"
+            android:exported="false"
+            android:configChanges="smallestScreenSize|screenSize|screenLayout|orientation|keyboardHidden"
+            android:windowSoftInputMode="adjustResize|stateVisible"/>
+        <activity
+            android:theme="@android:style/Theme.NoDisplay"
+            android:name="app.vrmedia.player.session.AppLockNowActivity"
+            android:exported="false"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true"/>
+        <activity
+            android:theme="@android:style/Theme.NoDisplay"
+            android:name="app.vrmedia.player.session.AppLockGateActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"/>
+        <activity
+            android:label="@string/app_lock_title"
+            android:name="app.vrmedia.player.session.AppLockSettingsActivity"
+            android:exported="false"/>
+        <receiver
+            android:name="app.vrmedia.player.ui.ContinueWatchingWidget"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_continue_watching_info"/>
+        </receiver>
+        <service
+            android:label="@string/widget_continue_label"
+            android:icon="@drawable/ic_continue"
+            android:name="app.vrmedia.player.ui.ContinueWatchingTile"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="false"/>
+        </service>
+        <service
+            android:label="@string/app_lock_lock_now"
+            android:icon="@drawable/ic_player_lock"
+            android:name="app.vrmedia.player.ui.LockNowTile"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="false"/>
+        </service>
+        <activity
+            android:label="@string/crash_report_title"
+            android:name="app.vrmedia.player.ui.CrashReportActivity"
+            android:exported="false"/>
+        <activity
+            android:label="@string/feedback_sheet_title"
+            android:name="app.vrmedia.player.ui.FeedbackActivity"
+            android:exported="false"/>
+        <activity
+            android:label="@string/title_browser"
+            android:name="app.vrmedia.player.web.InAppBrowserActivity"
+            android:exported="false"
+            android:process=":browser"
+            android:configChanges="screenSize|orientation|keyboardHidden"/>
+        <activity
+            android:label="@string/title_browser"
+            android:name="app.vrmedia.player.web.MainProcessBrowserActivity"
+            android:exported="false"
+            android:configChanges="screenSize|orientation|keyboardHidden"/>
+        <activity
+            android:theme="@style/Theme.VRMediaPlayer.Translucent"
+            android:name="app.vrmedia.player.ui.DownloadOfferActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:configChanges="smallestScreenSize|screenSize|uiMode|screenLayout|orientation|keyboardHidden"/>
+        <provider
+            android:name="app.vrmedia.player.download.DownloadShareProvider"
+            android:exported="false"
+            android:authorities="app.ellipse.vrplayer.downloadshare"
+            android:grantUriPermissions="true"/>
+        <provider
+            android:name="app.vrmedia.player.web.MainBridgeProvider"
+            android:exported="false"
+            android:authorities="app.ellipse.vrplayer.bridge.main"/>
+        <provider
+            android:name="app.vrmedia.player.web.BrowserBridgeProvider"
+            android:exported="false"
+            android:process=":browser"
+            android:authorities="app.ellipse.vrplayer.bridge.browser"/>
+        <service
+            android:name="androidx.appcompat.app.AppLocalesMetadataHolderService"
+            android:enabled="false"
+            android:exported="false">
+            <meta-data
+                android:name="autoStoreLocales"
+                android:value="true"/>
+        </service>
+        <activity
+            android:label="@string/headset_detection_activity_title"
+            android:name="com.google.cardboard.sdk.HeadsetDetectionActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.nfc.action.NDEF_DISCOVERED"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="cardboard"/>
+            </intent-filter>
+        </activity>
+        <service
+            android:name="androidx.camera.core.impl.MetadataHolderService"
+            android:enabled="false"
+            android:exported="false">
+            <meta-data
+                android:name="androidx.camera.core.impl.MetadataHolderService.DEFAULT_CONFIG_PROVIDER"
+                android:value="androidx.camera.camera2.Camera2Config$DefaultProvider"/>
+        </service>
+        <activity
+            android:theme="@android:style/Theme.Translucent"
+            android:name="com.google.android.gms.ads.AdActivity"
+            android:exported="false"
+            android:configChanges="smallestScreenSize|screenSize|uiMode|screenLayout|orientation|keyboardHidden|keyboard"
+            android:enableOnBackInvokedCallback="false"/>
+        <provider
+            android:name="com.google.android.gms.ads.MobileAdsInitProvider"
+            android:exported="false"
+            android:authorities="app.ellipse.vrplayer.mobileadsinitprovider"
+            android:initOrder="100"/>
+        <service
+            android:name="com.google.android.gms.ads.AdService"
+            android:enabled="true"
+            android:exported="false"/>
+        <activity
+            android:name="com.google.android.gms.ads.OutOfContextTestingActivity"
+            android:exported="false"
+            android:configChanges="smallestScreenSize|screenSize|uiMode|screenLayout|orientation|keyboardHidden|keyboard"/>
+        <activity
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:name="com.google.android.gms.ads.NotificationHandlerActivity"
+            android:exported="false"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"/>
+        <meta-data
+            android:name="com.google.android.gms.ads.flag.OPTIMIZE_AD_LOADING"
+            android:value="true"/>
+        <meta-data
+            android:name="com.google.android.gms.ads.flag.OPTIMIZE_INITIALIZATION"
+            android:value="true"/>
+        <activity
+            android:theme="@style/Theme.HsdpServiceTransparent"
+            android:name="com.google.android.play.core.hsdp.service.HsdpShimActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:configChanges="screenSize|screenLayout|orientation|keyboardHidden"/>
+        <activity
+            android:theme="@android:style/Theme.NoDisplay"
+            android:name="androidx.media3.session.BluetoothValidationActivity"
+            android:permission="android.permission.BLUETOOTH_PRIVILEGED"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <data android:scheme="content"/>
+                <data android:host="media"/>
+                <data android:pathPrefix="/internal/audio/media/"/>
+                <data android:mimeType="audio/*"/>
+            </intent-filter>
+        </activity>
+        <receiver
+            android:name="com.google.android.gms.measurement.AppMeasurementReceiver"
+            android:enabled="true"
+            android:exported="false"/>
+        <service
+            android:name="com.google.android.gms.measurement.AppMeasurementService"
+            android:enabled="true"
+            android:exported="false"/>
+        <service
+            android:name="com.google.android.gms.measurement.AppMeasurementJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:enabled="true"
+            android:exported="false"/>
+        <service
+            android:name="com.google.firebase.components.ComponentDiscoveryService"
+            android:exported="false"
+            android:directBootAware="true">
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.functions.FirebaseFunctionsKtxRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar"/>
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.functions.FunctionsRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar"/>
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.iid.Registrar"
+                android:value="com.google.firebase.components.ComponentRegistrar"/>
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.auth.FirebaseAuthRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar"/>
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.crashlytics.ndk.CrashlyticsNdkRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar"/>
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.analytics.connector.internal.AnalyticsConnectorRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar"/>
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.appcheck.playintegrity.FirebaseAppCheckPlayIntegrityRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar"/>
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.appcheck.FirebaseAppCheckKtxRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar"/>
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.appcheck.FirebaseAppCheckRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar"/>
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.crashlytics.FirebaseCrashlyticsKtxRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar"/>
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.crashlytics.CrashlyticsRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar"/>
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.sessions.FirebaseSessionsRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar"/>
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.installations.FirebaseInstallationsKtxRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar"/>
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.installations.FirebaseInstallationsRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar"/>
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.FirebaseCommonKtxRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar"/>
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.datatransport.TransportRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar"/>
+        </service>
+        <activity
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:name="com.google.firebase.auth.internal.GenericIdpActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data
+                    android:scheme="genericidp"
+                    android:host="firebase.auth"
+                    android:path="/"/>
+            </intent-filter>
+        </activity>
+        <activity
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:name="com.google.firebase.auth.internal.RecaptchaActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data
+                    android:scheme="recaptcha"
+                    android:host="firebase.auth"
+                    android:path="/"/>
+            </intent-filter>
+        </activity>
+        <service
+            android:name="androidx.credentials.playservices.CredentialProviderMetadataHolder"
+            android:enabled="true"
+            android:exported="false">
+            <meta-data
+                android:name="androidx.credentials.CREDENTIAL_PROVIDER_KEY"
+                android:value="androidx.credentials.playservices.CredentialProviderPlayServicesImpl"/>
+        </service>
+        <activity
+            android:theme="@style/Theme.Hidden"
+            android:name="androidx.credentials.playservices.HiddenActivity"
+            android:enabled="true"
+            android:exported="false"
+            android:configChanges="screenSize|screenLayout|orientation|keyboardHidden"
+            android:fitsSystemWindows="true"/>
+        <activity
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:name="com.google.android.gms.auth.api.signin.internal.SignInHubActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"/>
+        <service
+            android:name="com.google.android.gms.auth.api.signin.RevocationBoundService"
+            android:permission="com.google.android.gms.auth.api.signin.permission.REVOCATION_NOTIFICATION"
+            android:exported="true"
+            android:visibleToInstantApps="true"/>
+        <meta-data
+            android:name="com.google.android.play.billingclient.version"
+            android:value="9.1.0"/>
+        <activity
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:name="com.android.billingclient.api.ProxyBillingActivity"
+            android:exported="false"
+            android:configChanges="screenSize|screenLayout|orientation|keyboardHidden|keyboard"/>
+        <activity
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:name="com.android.billingclient.api.ProxyBillingActivityV2"
+            android:exported="false"
+            android:configChanges="screenSize|screenLayout|orientation|keyboardHidden|keyboard"/>
+        <activity
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:name="com.google.android.gms.common.api.GoogleApiActivity"
+            android:exported="false"/>
+        <service
+            android:name="com.google.firebase.sessions.SessionLifecycleService"
+            android:enabled="false"
+            android:exported="false"/>
+        <provider
+            android:name="com.google.firebase.provider.FirebaseInitProvider"
+            android:exported="false"
+            android:authorities="app.ellipse.vrplayer.firebaseinitprovider"
+            android:initOrder="100"
+            android:directBootAware="true"/>
+        <service
+            android:name="androidx.work.impl.background.systemjob.SystemJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:enabled="@bool/enable_system_job_service_default"
+            android:exported="true"
+            android:directBootAware="false"/>
+        <receiver
+            android:name="androidx.work.impl.utils.ForceStopRunnable$BroadcastReceiver"
+            android:enabled="true"
+            android:exported="false"
+            android:directBootAware="false"/>
+        <receiver
+            android:name="androidx.work.impl.background.systemalarm.RescheduleReceiver"
+            android:enabled="false"
+            android:exported="false"
+            android:directBootAware="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name="androidx.work.impl.diagnostics.DiagnosticsReceiver"
+            android:permission="android.permission.DUMP"
+            android:enabled="true"
+            android:exported="true"
+            android:directBootAware="false">
+            <intent-filter>
+                <action android:name="androidx.work.diagnostics.REQUEST_DIAGNOSTICS"/>
+            </intent-filter>
+        </receiver>
+        <uses-library
+            android:name="androidx.window.extensions"
+            android:required="false"/>
+        <uses-library
+            android:name="androidx.window.sidecar"
+            android:required="false"/>
+        <service
+            android:name="androidx.room.MultiInstanceInvalidationService"
+            android:exported="false"
+            android:directBootAware="true"/>
+        <receiver
+            android:name="androidx.profileinstaller.ProfileInstallReceiver"
+            android:permission="android.permission.DUMP"
+            android:enabled="true"
+            android:exported="true"
+            android:directBootAware="false">
+            <intent-filter>
+                <action android:name="androidx.profileinstaller.action.INSTALL_PROFILE"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="androidx.profileinstaller.action.SKIP_FILE"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="androidx.profileinstaller.action.SAVE_PROFILE"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="androidx.profileinstaller.action.BENCHMARK_OPERATION"/>
+            </intent-filter>
+        </receiver>
+        <uses-library
+            android:name="android.ext.adservices"
+            android:required="false"/>
+        <meta-data
+            android:name="com.google.android.gms.version"
+            android:value="@integer/google_play_services_version"/>
+        <service
+            android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
+            android:exported="false">
+            <meta-data
+                android:name="backend:com.google.android.datatransport.cct.CctBackendFactory"
+                android:value="cct"/>
+        </service>
+        <service
+            android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false"/>
+        <receiver
+            android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver"
+            android:exported="false"/>
+        <activity
+            android:theme="@style/Theme.PlayCore.Transparent"
+            android:name="com.google.android.play.core.common.PlayCoreDialogWrapperActivity"
+            android:exported="false"
+            android:stateNotNeeded="true"/>
+        <activity
+            android:name="com.pairip.licensecheck.LicenseActivity"
+            android:exported="false"/>
+        <meta-data
+            android:name="com.android.vending.splits.required"
+            android:value="true"/>
+        <meta-data
+            android:name="com.android.stamp.source"
+            android:value="https://play.google.com/store"/>
+        <meta-data
+            android:name="com.android.stamp.type"
+            android:value="STAMP_TYPE_DISTRIBUTION_APK"/>
+        <meta-data
+            android:name="com.android.vending.splits"
+            android:resource="@xml/splits0"/>
+        <meta-data
+            android:name="com.android.vending.derived.apk.id"
+            android:value="4"/>
+    </application>
+    <uses-permission android:name="com.android.vending.CHECK_LICENSE"/>
+</manifest>

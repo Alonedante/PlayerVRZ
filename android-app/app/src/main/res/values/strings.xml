@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">PlayerVRZ</string>
+    <string name="share_target_label">Abrir no PlayerVRZ</string>
+    <string name="tile_continue_label">Continuar VR</string>
+    <string name="tile_lock_label">Bloquear App</string>
+    <string name="shortcut_open_vr">Calibrar Óculos</string>
+    <string name="shortcut_open_sources">Fontes e Rede</string>
+</resources>
