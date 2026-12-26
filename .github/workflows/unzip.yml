@@ -1,0 +1,18 @@
+name: Unzip
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p resources sources
+          unzip -o resources.zip -d resources
+          unzip -o sources.zip -d sources
+          git config user.name "github-actions"
+          git config user.email "github-actions@github.com"
+          git add resources sources
+          git commit -m "Extract zip files"
+          git push
