@@ -371,6 +371,7 @@ data class PlayerVrzSettings(
 
     // Head Tracking & Stability
     val gyroscopeEnabled: Boolean = true,
+    val invertVerticalLook: Boolean = false,
     val idleDriftCorrection: Boolean = true,
     val holdFront: Boolean = false,
     val autoRecenterSec: Int = 0,

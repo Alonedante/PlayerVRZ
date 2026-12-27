@@ -70,6 +70,7 @@ import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -110,12 +111,14 @@ import io.playervrz.app.ui.theme.VrzSurface
 import io.playervrz.app.ui.theme.VrzSurface2
 import io.playervrz.app.ui.theme.VrzText
 import io.playervrz.app.ui.theme.VrzTextDim
+import io.playervrz.app.vr.VrFloatingKeyboard
 import io.playervrz.app.vr.VrPlayerActivity
 import io.playervrz.app.vr.VrRenderConfig
 import io.playervrz.app.vr.VrRoomGeometry
 import io.playervrz.app.vr.VrShaderRenderer
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.net.URLEncoder
 
 /**
@@ -188,6 +191,26 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     private var lastGazeV = -1f
     private var gazeStableSinceMs = 0L
     private var gazeClickedThisHold = false
+
+    // 3D Curved Floating VR Keyboard (rendered inside OpenGL stereo pass!)
+    private val KB_DIST = 4.05f
+    private val KB_WIDTH = 5.1f
+    private val KB_CENTER_Y = -1.62f
+    private val KB_CURVE_DEG = 24f
+    private val KB_ASPECT = VrFloatingKeyboard.TEX_W.toFloat() / VrFloatingKeyboard.TEX_H.toFloat()
+    private val kbBitmapA: Bitmap = Bitmap.createBitmap(VrFloatingKeyboard.TEX_W, VrFloatingKeyboard.TEX_H, Bitmap.Config.ARGB_8888)
+    private val kbBitmapB: Bitmap = Bitmap.createBitmap(VrFloatingKeyboard.TEX_W, VrFloatingKeyboard.TEX_H, Bitmap.Config.ARGB_8888)
+    private var useKbBufferA = true
+    private var kbVisible = false
+    private var kbText = ""
+    private var kbModeUrl = false
+    private var kbShift = false
+    private var kbSymbols = false
+    private var kbHoveredHit: VrFloatingKeyboard.HitResult? = null
+    private var kbHoveredId = ""
+    private var kbGazeSinceMs = 0L
+    private var kbClickedThisHold = false
+    private var lastKbSignature = ""
 
     private val drawFrameLoop = object : Runnable {
         override fun run() {
@@ -361,8 +384,28 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                                     IconButton(onClick = { wv.scrollBy(0, 320) }, modifier = Modifier.size(34.dp)) {
                                         Icon(Icons.Rounded.ArrowDownward, contentDescription = "Rolar abaixo", tint = VrzText, modifier = Modifier.size(18.dp))
                                     }
-                                    IconButton(onClick = { addressInput.value = urlState.value; showAddressDialog.value = true }, modifier = Modifier.size(34.dp)) {
-                                        Icon(Icons.Rounded.Keyboard, contentDescription = "Endereço", tint = accent, modifier = Modifier.size(18.dp))
+                                    IconButton(onClick = {
+                                        if (splitStereoState.value) {
+                                            openVrKeyboard(initialText = urlState.value, urlMode = true)
+                                        } else {
+                                            addressInput.value = urlState.value
+                                            showAddressDialog.value = true
+                                        }
+                                    }, modifier = Modifier.size(34.dp)) {
+                                        Icon(Icons.Rounded.Keyboard, contentDescription = "Teclado VR / Endereço", tint = accent, modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(onClick = {
+                                        val next = !settingsState.value.invertVerticalLook
+                                        settingsState.value = settingsState.value.copy(invertVerticalLook = next)
+                                        lifecycleScope.launch { app.store.saveInvertVerticalLook(next) }
+                                        syncRenderer()
+                                    }, modifier = Modifier.size(34.dp)) {
+                                        Icon(
+                                            Icons.Rounded.SwapVert,
+                                            contentDescription = "Inverter câmera vertical",
+                                            tint = if (settingsState.value.invertVerticalLook) accent else VrzText,
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
                                     IconButton(onClick = {
                                         desktopModeState.value = !desktopModeState.value
@@ -499,39 +542,79 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     private fun updateGazeFuse() {
         val r = renderer ?: return
         r.getLookDirection(lookVec)
+        val s = settingsState.value
+        val now = SystemClock.uptimeMillis()
+
+        // Priority 1: 3D Floating VR Keyboard when visible
+        if (kbVisible) {
+            val kbUv = VrRoomGeometry.raycastCurvedPanel(
+                dx = lookVec[0], dy = lookVec[1], dz = lookVec[2],
+                distanceM = KB_DIST, widthM = KB_WIDTH, aspect = KB_ASPECT,
+                curvatureDeg = KB_CURVE_DEG, centerY = KB_CENTER_Y
+            )
+            val kbHit = kbUv?.let { VrFloatingKeyboard.hitTest(it.first, it.second, kbSymbols, kbShift) }
+            if (kbHit != null) {
+                // Reset WebView hover state
+                lastGazeU = -1f
+                gazeStableSinceMs = 0L
+                gazeClickedThisHold = false
+                var fuseProgress = 0f
+                if (kbHit.id != kbHoveredId) {
+                    kbHoveredId = kbHit.id
+                    kbGazeSinceMs = now
+                    kbClickedThisHold = false
+                    renderKeyboardIfNeeded(force = true)
+                } else if (!kbClickedThisHold && s.useFuseGaze) {
+                    val timeout = s.fuseTimeoutMs.coerceIn(750, 1400).toFloat().coerceAtMost(1000f)
+                    fuseProgress = ((now - kbGazeSinceMs) / timeout).coerceIn(0f, 1f)
+                    if (fuseProgress >= 1f) {
+                        kbClickedThisHold = true
+                        executeKeyboardAction(kbHit.action)
+                    }
+                }
+                kbHoveredHit = kbHit
+                updateGazeUi(fuseProgress, true, forceReticle = true)
+                return
+            } else if (kbHoveredId.isNotEmpty() || kbHoveredHit != null) {
+                kbHoveredId = ""
+                kbHoveredHit = null
+                kbGazeSinceMs = 0L
+                kbClickedThisHold = false
+                renderKeyboardIfNeeded(force = true)
+            }
+        }
+
         val hit = VrRoomGeometry.raycastCurvedPanel(
             dx = lookVec[0], dy = lookVec[1], dz = lookVec[2],
             distanceM = PANEL_DIST, widthM = PANEL_WIDTH, aspect = WEB_W.toFloat() / WEB_H.toFloat(),
             curvatureDeg = PANEL_CURVE, centerY = PANEL_CENTER_Y
         )
 
-        val s = settingsState.value
         if (hit == null) {
             lastGazeU = -1f
             gazeStableSinceMs = 0L
             gazeClickedThisHold = false
-            updateGazeUi(0f, false)
+            updateGazeUi(0f, false, forceReticle = kbVisible)
             return
         }
 
         val (u, v) = hit
         if (!s.useFuseGaze) {
-            updateGazeUi(0f, true)
+            updateGazeUi(0f, true, forceReticle = kbVisible)
             return
         }
 
         val moved = kotlin.math.abs(u - lastGazeU) > 0.025f || kotlin.math.abs(v - lastGazeV) > 0.035f
-        val now = SystemClock.uptimeMillis()
         if (moved || lastGazeU < 0f) {
             lastGazeU = u
             lastGazeV = v
             gazeStableSinceMs = now
             gazeClickedThisHold = false
-            updateGazeUi(0f, true)
+            updateGazeUi(0f, true, forceReticle = kbVisible)
         } else if (!gazeClickedThisHold) {
             val timeout = s.fuseTimeoutMs.coerceIn(700, 3000).toFloat()
             val progress = ((now - gazeStableSinceMs) / timeout).coerceIn(0f, 1f)
-            updateGazeUi(progress, true)
+            updateGazeUi(progress, true, forceReticle = kbVisible)
             if (progress >= 1f) {
                 gazeClickedThisHold = true
                 dispatchClickAtUv(u, v)
@@ -539,10 +622,17 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
         }
     }
 
-    private fun updateGazeUi(progress: Float, onHit: Boolean) {
+    private fun updateGazeUi(progress: Float, onHit: Boolean, forceReticle: Boolean = false) {
         val cur = renderer?.config ?: return
-        if (kotlin.math.abs(cur.gazeProgress - progress) > 0.02f || cur.showGazeOnHit != onHit) {
-            renderer?.config = cur.copy(gazeProgress = progress, showGazeOnHit = onHit)
+        if (kotlin.math.abs(cur.gazeProgress - progress) > 0.02f ||
+            cur.showGazeOnHit != onHit ||
+            cur.forceShowReticle != forceReticle
+        ) {
+            renderer?.config = cur.copy(
+                gazeProgress = progress,
+                showGazeOnHit = onHit,
+                forceShowReticle = forceReticle
+            )
         }
     }
 
@@ -557,6 +647,146 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
         wv.dispatchTouchEvent(up)
         down.recycle()
         up.recycle()
+    }
+
+    private fun openVrKeyboard(initialText: String, urlMode: Boolean) {
+        kbVisible = true
+        kbModeUrl = urlMode
+        kbText = initialText
+        kbHoveredId = ""
+        kbHoveredHit = null
+        kbGazeSinceMs = 0L
+        kbClickedThisHold = false
+        renderKeyboardIfNeeded(force = true)
+        syncRenderer()
+    }
+
+    private fun closeVrKeyboard() {
+        kbVisible = false
+        kbHoveredId = ""
+        kbHoveredHit = null
+        kbGazeSinceMs = 0L
+        kbClickedThisHold = false
+        syncRenderer()
+    }
+
+    private fun renderKeyboardIfNeeded(force: Boolean = false) {
+        val sig = "$kbText|$kbModeUrl|$kbShift|$kbSymbols|$kbHoveredId"
+        if (!force && sig == lastKbSignature) return
+        lastKbSignature = sig
+        val target = if (useKbBufferA) kbBitmapA else kbBitmapB
+        VrFloatingKeyboard.draw(
+            target,
+            VrFloatingKeyboard.State(
+                text = kbText,
+                urlMode = kbModeUrl,
+                shift = kbShift,
+                symbols = kbSymbols,
+                hoveredId = kbHoveredId
+            )
+        )
+        renderer?.submitHudBitmap(target)
+        useKbBufferA = !useKbBufferA
+    }
+
+    private fun executeKeyboardAction(action: VrFloatingKeyboard.KeyAction) {
+        when (action) {
+            is VrFloatingKeyboard.KeyAction.Text -> {
+                kbText += action.value
+                if (kbShift && !kbSymbols && action.value.length == 1) kbShift = false
+                if (!kbModeUrl) pushTextToActiveWebInput(kbText, submit = false)
+            }
+            VrFloatingKeyboard.KeyAction.Space -> {
+                kbText += " "
+                if (!kbModeUrl) pushTextToActiveWebInput(kbText, submit = false)
+            }
+            VrFloatingKeyboard.KeyAction.Backspace -> {
+                if (kbText.isNotEmpty()) {
+                    kbText = kbText.dropLast(1)
+                    if (!kbModeUrl) pushTextToActiveWebInput(kbText, submit = false)
+                }
+            }
+            VrFloatingKeyboard.KeyAction.Clear -> {
+                kbText = ""
+                if (!kbModeUrl) pushTextToActiveWebInput("", submit = false)
+            }
+            VrFloatingKeyboard.KeyAction.Shift -> {
+                kbShift = !kbShift
+            }
+            VrFloatingKeyboard.KeyAction.ToggleSymbols -> {
+                kbSymbols = !kbSymbols
+            }
+            VrFloatingKeyboard.KeyAction.ToggleMode -> {
+                kbModeUrl = !kbModeUrl
+                kbText = if (kbModeUrl) urlState.value else ""
+            }
+            VrFloatingKeyboard.KeyAction.Close -> {
+                closeVrKeyboard()
+                return
+            }
+            VrFloatingKeyboard.KeyAction.Enter -> {
+                val query = kbText
+                if (kbModeUrl) {
+                    closeVrKeyboard()
+                    navigate(query)
+                } else {
+                    pushTextToActiveWebInput(query, submit = true)
+                    closeVrKeyboard()
+                }
+                return
+            }
+        }
+        renderKeyboardIfNeeded(force = true)
+    }
+
+    private fun pushTextToActiveWebInput(text: String, submit: Boolean) {
+        val wv = webView ?: return
+        val quoted = JSONObject.quote(text)
+        val submitFlag = if (submit) "true" else "false"
+        val js = """
+            (function() {
+              try {
+                var el = window.__vrzActiveInput || document.activeElement;
+                if (!el || el === document.body) {
+                  el = document.querySelector('input[type="search"], input[name="q"], input[name="search_query"], textarea[name="q"], input[type="text"]');
+                }
+                if (!el) return;
+                el.focus();
+                var val = $quoted;
+                if (el.isContentEditable || el.getAttribute('contenteditable') === 'true') {
+                  el.innerText = val;
+                } else {
+                  var proto = (el.tagName === 'TEXTAREA') ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+                  var setter = Object.getOwnPropertyDescriptor(proto, 'value');
+                  if (setter && setter.set) {
+                    setter.set.call(el, val);
+                  } else {
+                    el.value = val;
+                  }
+                }
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                if ($submitFlag) {
+                  var opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+                  el.dispatchEvent(new KeyboardEvent('keydown', opts));
+                  el.dispatchEvent(new KeyboardEvent('keypress', opts));
+                  el.dispatchEvent(new KeyboardEvent('keyup', opts));
+                  var form = el.form || (el.closest ? el.closest('form') : null);
+                  if (form) {
+                    if (form.requestSubmit) {
+                      form.requestSubmit();
+                    } else {
+                      form.submit();
+                    }
+                  } else {
+                    var btn = document.querySelector('button[type="submit"], button[aria-label*="Search" i], button[aria-label*="Pesquisar" i], input[type="submit"]');
+                    if (btn && btn.click) btn.click();
+                  }
+                }
+              } catch(e) {}
+            })();
+        """.trimIndent()
+        wv.evaluateJavascript(js, null)
     }
 
     private fun handleGlTouch(ev: MotionEvent): Boolean {
@@ -574,6 +804,13 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             MotionEvent.ACTION_UP -> {
                 val moved = kotlin.math.hypot((ev.x - downTouchX).toDouble(), (ev.y - downTouchY).toDouble())
                 if (moved < 18.0) {
+                    if (kbVisible) {
+                        val activeKbHit = kbHoveredHit
+                        if (activeKbHit != null) {
+                            executeKeyboardAction(activeKbHit.action)
+                            return true
+                        }
+                    }
                     renderer?.getLookDirection(lookVec)
                     val hit = VrRoomGeometry.raycastCurvedPanel(
                         lookVec[0], lookVec[1], lookVec[2],
@@ -624,6 +861,15 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             @JavascriptInterface
             fun onOverlayKilled(count: Int) {
                 runOnUiThread { blockedCountState.intValue += count }
+            }
+
+            @JavascriptInterface
+            fun onInputFocus(currentValue: String) {
+                runOnUiThread {
+                    if (splitStereoState.value) {
+                        openVrKeyboard(initialText = currentValue, urlMode = false)
+                    }
+                }
             }
 
             @JavascriptInterface
@@ -847,6 +1093,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     }
 
     private fun syncRenderer() {
+        val prev = renderer?.config
         renderer?.config = VrRenderConfig(
             settings = settingsState.value,
             splitStereo = splitStereoState.value,
@@ -857,7 +1104,17 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             browserWidthM = PANEL_WIDTH,
             browserDistanceM = PANEL_DIST,
             browserCurveDeg = PANEL_CURVE,
-            physicalXdpi = resources.displayMetrics.xdpi
+            gazeProgress = prev?.gazeProgress ?: 0f,
+            showGazeOnHit = prev?.showGazeOnHit ?: false,
+            forceShowReticle = kbVisible,
+            physicalXdpi = resources.displayMetrics.xdpi,
+            hudEnabled = kbVisible,
+            hudDistanceM = KB_DIST,
+            hudWidthM = KB_WIDTH,
+            hudCenterY = KB_CENTER_Y,
+            hudCurveDeg = KB_CURVE_DEG,
+            hudAspect = KB_ASPECT,
+            hudAlphaTarget = if (kbVisible) 1f else 0f
         )
     }
 
@@ -934,6 +1191,8 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
         webView = null
         if (!frameA.isRecycled) frameA.recycle()
         if (!frameB.isRecycled) frameB.recycle()
+        if (!kbBitmapA.isRecycled) kbBitmapA.recycle()
+        if (!kbBitmapB.isRecycled) kbBitmapB.recycle()
         super.onDestroy()
     }
 

@@ -32,6 +32,7 @@ object VrFloatingHud {
         ROOM("Sala / OLED"),
         SCREEN_MODE("Formato da tela"),
         STEREO_MODE("Modo 2D / 3D"),
+        INVERT_PITCH("Câmera vertical: Normal / Invertida"),
         RECENTER("Centralizar visão"),
         PIN_MENU("Fixar / Auto-ocultar"),
         EXIT("Sair do VR")
@@ -55,6 +56,7 @@ object VrFloatingHud {
         val roomLabel: String = "OLED",
         val screenLabel: String = "Plana",
         val stereoLabel: String = "2D",
+        val invertVerticalLook: Boolean = false,
         val menuPinned: Boolean = false,
         val hoveredKey: String = "",
         val hoveredTooltip: String = "",
@@ -100,7 +102,7 @@ object VrFloatingHud {
         }
         row1Buttons = r1
 
-        val r2 = ArrayList<ButtonRect>(8)
+        val r2 = ArrayList<ButtonRect>(9)
         val r2Y0 = 244f
         val r2Y1 = 308f
         val r2Actions = listOf(
@@ -109,12 +111,13 @@ object VrFloatingHud {
             Action.ROOM,
             Action.SCREEN_MODE,
             Action.STEREO_MODE,
+            Action.INVERT_PITCH,
             Action.RECENTER,
             Action.PIN_MENU,
             Action.EXIT
         )
-        val r2Widths = floatArrayOf(92f, 134f, 108f, 102f, 88f, 110f, 110f, 88f)
-        val r2Gap = 12f
+        val r2Widths = floatArrayOf(84f, 108f, 94f, 88f, 72f, 94f, 94f, 94f, 76f)
+        val r2Gap = 9f
         val r2Total = r2Widths.sum() + r2Gap * (r2Widths.size - 1)
         var x2 = (TEX_W - r2Total) * 0.5f
         for (i in r2Actions.indices) {
@@ -258,6 +261,7 @@ object VrFloatingHud {
                 Action.ROOM -> state.roomLabel.take(8)
                 Action.SCREEN_MODE -> state.screenLabel
                 Action.STEREO_MODE -> state.stereoLabel
+                Action.INVERT_PITCH -> if (state.invertVerticalLook) "Inv↕" else "Câm↕"
                 Action.RECENTER -> "Centro"
                 Action.PIN_MENU -> if (state.menuPinned) "Fixado" else "Auto"
                 Action.EXIT -> "Sair"
@@ -267,6 +271,7 @@ object VrFloatingHud {
                 b.action == Action.EXIT && hovered -> Color.rgb(220, 38, 38)
                 b.action == Action.EXIT -> Color.argb(175, 127, 29, 29)
                 b.action == Action.PIN_MENU && state.menuPinned -> Color.argb(215, 37, 99, 235)
+                b.action == Action.INVERT_PITCH && state.invertVerticalLook -> Color.argb(215, 37, 99, 235)
                 hovered -> Color.argb(225, 51, 95, 175)
                 else -> Color.argb(185, 24, 30, 42)
             }

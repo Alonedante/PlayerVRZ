@@ -415,6 +415,44 @@ object AdBlockEngine {
     if (og && og.content) reportStream(og.content, document.title, '');
   }
 
+  // 7. Notify VR Browser when user focuses a text/search input so 3D floating keyboard opens automatically
+  if (bridge && bridge.onInputFocus) {
+    var lastFocusEl = null;
+    var lastFocusTs = 0;
+    function getEditableTarget(node) {
+      if (!node || node.nodeType !== 1) return null;
+      var el = node;
+      while (el && el.nodeType === 1) {
+        var tag = (el.tagName || '').toUpperCase();
+        if (tag === 'TEXTAREA') return el;
+        if (tag === 'INPUT') {
+          var t = (el.getAttribute('type') || 'text').toLowerCase();
+          var blocked = (t === 'button' || t === 'submit' || t === 'reset' || t === 'checkbox' || t === 'radio' || t === 'hidden' || t === 'range' || t === 'color' || t === 'file' || t === 'image');
+          if (!blocked && !el.readOnly && !el.disabled) return el;
+          return null;
+        }
+        if (el.isContentEditable || el.getAttribute('contenteditable') === 'true') return el;
+        el = el.parentElement;
+      }
+      return null;
+    }
+    function notifyEditable(ev) {
+      try {
+        var el = getEditableTarget(ev && ev.target);
+        if (!el) return;
+        var now = Date.now();
+        if (el === lastFocusEl && (now - lastFocusTs) < 220) return;
+        lastFocusEl = el;
+        lastFocusTs = now;
+        window.__vrzActiveInput = el;
+        var val = (typeof el.value === 'string') ? el.value : (el.innerText || '');
+        bridge.onInputFocus(String(val || ''));
+      } catch(e) {}
+    }
+    document.addEventListener('focusin', notifyEditable, true);
+    document.addEventListener('click', notifyEditable, true);
+  }
+
   function runAll() {
     hidePromoBanners();
     killInvisibleOverlays();

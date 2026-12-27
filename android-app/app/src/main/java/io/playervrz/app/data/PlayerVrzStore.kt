@@ -79,6 +79,7 @@ class PlayerVrzStore(private val context: Context) {
         val K3 = intPreferencesKey("lens_k3")
 
         val GYRO = booleanPreferencesKey("gyro_enabled")
+        val INVERT_VERT_LOOK = booleanPreferencesKey("invert_vertical_look")
         val DRIFT = booleanPreferencesKey("idle_drift_corr")
         val HOLD_FRONT = booleanPreferencesKey("hold_front")
         val AUTO_RECENTER = intPreferencesKey("auto_recenter_sec")
@@ -216,6 +217,7 @@ class PlayerVrzStore(private val context: Context) {
             lensK3Milli = p[K.K3] ?: 0,
 
             gyroscopeEnabled = p[K.GYRO] ?: true,
+            invertVerticalLook = p[K.INVERT_VERT_LOOK] ?: false,
             idleDriftCorrection = p[K.DRIFT] ?: true,
             holdFront = p[K.HOLD_FRONT] ?: false,
             autoRecenterSec = p[K.AUTO_RECENTER] ?: 0,
@@ -337,6 +339,10 @@ class PlayerVrzStore(private val context: Context) {
         p[K.ADBLOCK_LEVEL] = level.key
     }
 
+    suspend fun saveInvertVerticalLook(invert: Boolean) = update { p ->
+        p[K.INVERT_VERT_LOOK] = invert
+    }
+
     suspend fun saveAllSettings(s: PlayerVrzSettings) = update { p ->
         p[K.RESUME] = s.resumePlayback
         p[K.OPEN_IN] = s.openVideosIn.key
@@ -362,6 +368,7 @@ class PlayerVrzStore(private val context: Context) {
         p[K.MENU_DIST] = s.vrMenuDistanceM.coerceIn(2f, 4.5f)
         p[K.MENU_TILT] = s.vrMenuTiltDeg.coerceIn(-45, 45)
         p[K.GYRO] = s.gyroscopeEnabled
+        p[K.INVERT_VERT_LOOK] = s.invertVerticalLook
         p[K.DRIFT] = s.idleDriftCorrection
         p[K.HOLD_FRONT] = s.holdFront
         p[K.AUTO_RECENTER] = s.autoRecenterSec

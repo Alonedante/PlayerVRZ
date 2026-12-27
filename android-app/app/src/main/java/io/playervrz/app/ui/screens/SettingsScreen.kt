@@ -147,10 +147,11 @@ fun SettingsScreen(
             }
         }
 
-        if (matches("rastreamento", "giroscópio", "drift", "suavização", "predição", "fps", "timewarp")) {
+        if (matches("rastreamento", "giroscópio", "drift", "suavização", "predição", "fps", "timewarp", "inverter", "câmera", "camera", "vertical")) {
             item {
                 SettingsCard("Rastreamento e Estabilidade") {
                     SetToggle("Rastreamento por giroscópio", settings.gyroscopeEnabled) { onSaveSettings(settings.copy(gyroscopeEnabled = it)) }
+                    SetToggle("Inverter câmera vertical (cima/baixo)", settings.invertVerticalLook) { onSaveSettings(settings.copy(invertVerticalLook = it)) }
                     SetToggle("Corrigir drift parado", settings.idleDriftCorrection) { onSaveSettings(settings.copy(idleDriftCorrection = it)) }
                     SetToggle("Reprojeção assíncrona / Timewarp", settings.asyncReprojection) { onSaveSettings(settings.copy(asyncReprojection = it)) }
                     ChipStrip(TrackingPreset.entries, settings.trackingPreset, { it.label }) { p ->

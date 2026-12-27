@@ -567,6 +567,12 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                                                 IconButton(onClick = { eyeSwapState.value = !eyeSwapState.value; syncRendererConfig() }) {
                                                     Icon(Icons.Rounded.SwapHoriz, contentDescription = "Inverter olhos", tint = if (eyeSwapState.value) accent else Color.White)
                                                 }
+                                                QuickCycleChip(if (s.invertVerticalLook) "Inv↕" else "Câm↕") {
+                                                    val next = !s.invertVerticalLook
+                                                    currentSettings.value = s.copy(invertVerticalLook = next)
+                                                    lifecycleScope.launch { app.store.saveInvertVerticalLook(next) }
+                                                    syncRendererConfig()
+                                                }
                                             }
 
                                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -808,7 +814,7 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
         val durMs = p?.duration?.takeIf { it > 0 } ?: 1L
         val sig = "${posMs / 500}|${durMs / 500}|${isPlayingState.value}|${isMutedState.value}|${speedState.floatValue}|" +
             "${bgPresetState.value.name}|${envState.value.name}|${screenTypeState.value.name}|${stereoTypeState.value.name}|" +
-            "${hudPinnedState.value}|$hoveredKey|${isBufferingState.value}|${playerErrorState.value.orEmpty()}"
+            "${currentSettings.value.invertVerticalLook}|${hudPinnedState.value}|$hoveredKey|${isBufferingState.value}|${playerErrorState.value.orEmpty()}"
         if (forceRedraw || (wantVisible && sig != lastHudSignature) || lastHudSignature.isEmpty()) {
             lastHudSignature = sig
             val targetBmp = if (useHudBufferA) hudBitmapA else hudBitmapB
@@ -825,6 +831,7 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                     roomLabel = if (envState.value == VrEnvironment.NONE) "OLED" else envState.value.label,
                     screenLabel = screenTypeState.value.shortLabel,
                     stereoLabel = stereoTypeState.value.shortLabel,
+                    invertVerticalLook = currentSettings.value.invertVerticalLook,
                     menuPinned = hudPinnedState.value,
                     hoveredKey = hoveredKey,
                     hoveredTooltip = hit?.tooltip.orEmpty(),
@@ -904,6 +911,13 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
             VrFloatingHud.Action.STEREO_MODE -> {
                 val modes = StereoType.entries
                 stereoTypeState.value = modes[(modes.indexOf(stereoTypeState.value) + 1) % modes.size]
+                syncRendererConfig()
+            }
+            VrFloatingHud.Action.INVERT_PITCH -> {
+                val next = !currentSettings.value.invertVerticalLook
+                currentSettings.value = currentSettings.value.copy(invertVerticalLook = next)
+                val app = application as PlayerVrzApp
+                lifecycleScope.launch { app.store.saveInvertVerticalLook(next) }
                 syncRendererConfig()
             }
             VrFloatingHud.Action.RECENTER -> renderer?.recenter()

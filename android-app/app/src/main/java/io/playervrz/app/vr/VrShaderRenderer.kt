@@ -50,6 +50,7 @@ data class VrRenderConfig(
     val hudWidthM: Float = 4.0f,
     val hudCenterY: Float = -1.78f,
     val hudCurveDeg: Float = 24f,
+    val hudAspect: Float = VrFloatingHud.TEX_W.toFloat() / VrFloatingHud.TEX_H.toFloat(),
     val hudAlphaTarget: Float = 0f
 )
 
@@ -79,7 +80,8 @@ class VrShaderRenderer(
             val needHud = value.hudDistanceM != field.hudDistanceM ||
                 value.hudWidthM != field.hudWidthM ||
                 value.hudCenterY != field.hudCenterY ||
-                value.hudCurveDeg != field.hudCurveDeg
+                value.hudCurveDeg != field.hudCurveDeg ||
+                abs(value.hudAspect - field.hudAspect) > 0.01f
             val needRoom = value.settings.environment != field.settings.environment
             field = value
             if (needScreen) screenDirty = true
@@ -346,7 +348,7 @@ class VrShaderRenderer(
             hudMesh = VrRoomGeometry.buildCurvedPanel(
                 distanceM = cfg.hudDistanceM,
                 widthM = cfg.hudWidthM,
-                aspect = VrFloatingHud.TEX_W.toFloat() / VrFloatingHud.TEX_H.toFloat(),
+                aspect = cfg.hudAspect.coerceIn(0.8f, 5.0f),
                 curvatureDeg = cfg.hudCurveDeg,
                 cols = 28,
                 rows = 6,
@@ -431,12 +433,13 @@ class VrShaderRenderer(
         val s = cfg.settings
         val useGyro = s.gyroscopeEnabled && !s.holdFront
         val desiredYaw = (if (useGyro) (targetYawDeg - yawOffsetDeg) else 0f) + touchYawDeg
-        val desiredPitch = ((if (useGyro) targetPitchDeg else 0f) + touchPitchDeg).coerceIn(-82f, 82f)
+        val pitchSign = if (s.invertVerticalLook) -1f else 1f
+        val desiredPitch = ((if (useGyro) targetPitchDeg * pitchSign else 0f) + touchPitchDeg).coerceIn(-82f, 82f)
         val desiredRoll = if (useGyro) targetRollDeg.coerceIn(-45f, 45f) else 0f
 
         val predFactor = (s.posePredictionMs / 120f).coerceIn(0f, 0.5f)
         val dy = angleDelta(targetYawDeg, prevTargetYaw) * predFactor
-        val dp = (targetPitchDeg - prevTargetPitch) * predFactor
+        val dp = (targetPitchDeg - prevTargetPitch) * pitchSign * predFactor
         prevTargetYaw = targetYawDeg
         prevTargetPitch = targetPitchDeg
 
