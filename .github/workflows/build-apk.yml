@@ -9,11 +9,11 @@ on:
       - '.github/workflows/build-apk.yml'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
-    name: Compile PlayerVRZ APK
+    name: Compile & Release PlayerVRZ APK
     runs-on: ubuntu-latest
 
     defaults:
@@ -44,11 +44,28 @@ jobs:
           cache-read-only: false
 
       - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: |
+          gradle assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/PlayerVRZ.apk
 
       - name: Upload PlayerVRZ APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: PlayerVRZ-debug-apk
-          path: android-app/app/build/outputs/apk/debug/app-debug.apk
+          path: android-app/app/build/outputs/apk/debug/PlayerVRZ.apk
           retention-days: 30
+
+      - name: Publish PlayerVRZ.apk to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: PlayerVRZ APK (Latest)
+          body: |
+            Build automático do **PlayerVRZ** (Android nativo, sem anúncios, sem rastreadores e sem travas de licença).
+            Baixe o arquivo `PlayerVRZ.apk` abaixo e instale no seu smartphone Android.
+          draft: false
+          prerelease: false
+          make_latest: true
+          files: android-app/app/build/outputs/apk/debug/PlayerVRZ.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
