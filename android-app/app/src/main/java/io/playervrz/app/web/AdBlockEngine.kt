@@ -24,7 +24,7 @@ object AdBlockEngine {
         "moatads.com", "scorecardresearch.com", "quantserve.com", "hotjar.com", "clarity.ms", "facebook.net",
         "connect.facebook.net", "ads-twitter.com", "adcolony.com", "unityads.unity3d.com", "applovin.com",
         "vungle.com", "chartboost.com", "hilltopads.com", "hilltopads.net", "clickadu.com", "admaven.com",
-        "monetag.com", "alwingulla.com", "acscdn.com", "doodstream.com", "highperformanceformat.com",
+        "monetag.com", "alwingulla.com", "acscdn.com", "highperformanceformat.com",
         "effectivegatecpm.com", "profitableratecpm.com", "tsyndicate.com", "a-ads.com", "mellowads.com",
         "bidvertiser.com", "zedo.com", "chitika.com", "infolinks.com", "statcounter.com", "mc.yandex.ru",
         "an.yandex.ru", "yandexadexchange.net", "pushwoosh.com", "onesignal.com", "izooto.com", "pushcrew.com",

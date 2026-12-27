@@ -122,6 +122,7 @@ import io.playervrz.app.data.DetectedStream
 import io.playervrz.app.data.PendingNavigation
 import io.playervrz.app.data.PlayerVrzSettings
 import io.playervrz.app.player.RegularPlayerActivity
+import io.playervrz.app.player.StreamDataSourceFactory
 import io.playervrz.app.ui.theme.PlayerVrzTheme
 import io.playervrz.app.ui.theme.VrzDanger
 import io.playervrz.app.ui.theme.VrzGreen
@@ -161,6 +162,7 @@ class WebPlayerActivity : ComponentActivity() {
         val temporarilyAllowedHosts = mutableSetOf<String>()
         var lastUserTapMs = 0L
         var redirectToastShown = false
+        @Volatile var userAgent: String = StreamDataSourceFactory.DEFAULT_MOBILE_UA
     }
 
     private lateinit var browserStore: BrowserStore
@@ -739,7 +741,20 @@ class WebPlayerActivity : ComponentActivity() {
                                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                     Button(onClick = {
                                                         showStreamsSheet.value = false
-                                                        startActivity(VrPlayerActivity.createIntent(this@WebPlayerActivity, stream.url, stream.label, vrSplit = true))
+                                                        val pageUrl = tab?.url?.value
+                                                        val ua = tab?.userAgent
+                                                        startActivity(
+                                                            VrPlayerActivity.createIntent(
+                                                                this@WebPlayerActivity,
+                                                                stream.url,
+                                                                stream.label,
+                                                                vrSplit = true,
+                                                                referer = pageUrl,
+                                                                userAgent = ua,
+                                                                headers = stream.headers,
+                                                                sourcePageUrl = pageUrl
+                                                            )
+                                                        )
                                                     }) {
                                                         Icon(Icons.Rounded.ViewInAr, contentDescription = null, modifier = Modifier.size(16.dp))
                                                         Spacer(Modifier.width(4.dp))
@@ -747,7 +762,19 @@ class WebPlayerActivity : ComponentActivity() {
                                                     }
                                                     OutlinedButton(onClick = {
                                                         showStreamsSheet.value = false
-                                                        startActivity(RegularPlayerActivity.createIntent(this@WebPlayerActivity, stream.url, stream.label))
+                                                        val pageUrl = tab?.url?.value
+                                                        val ua = tab?.userAgent
+                                                        startActivity(
+                                                            RegularPlayerActivity.createIntent(
+                                                                this@WebPlayerActivity,
+                                                                stream.url,
+                                                                stream.label,
+                                                                referer = pageUrl,
+                                                                userAgent = ua,
+                                                                headers = stream.headers,
+                                                                sourcePageUrl = pageUrl
+                                                            )
+                                                        )
                                                     }) { Text("2D", fontSize = 12.sp) }
                                                     IconButton(onClick = { pendingDownloadState.value = stream.url to "${stream.label}.${stream.kind.lowercase()}" }) {
                                                         Icon(Icons.Rounded.Download, contentDescription = "Baixar", tint = accent)
@@ -843,13 +870,16 @@ class WebPlayerActivity : ComponentActivity() {
             holder.webView?.settings?.apply {
                 textZoom = textZoomState.intValue.coerceIn(50, 250)
                 userAgentString = if (desktopModeState.value) DESKTOP_UA else null
+                holder.userAgent = userAgentString ?: StreamDataSourceFactory.DEFAULT_MOBILE_UA
             }
         }
     }
 
     @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     private fun configureWebView(wv: WebView, holder: BrowserTabHolder) {
-        CookieManager.getInstance().setAcceptThirdPartyCookies(wv, false)
+        // Allow third-party iframe cookies so embedded video players (Blogger, anime hosts, etc.) authenticate;
+        // AdBlockEngine still blocks all ad/tracker/popunder domains and pre-rolls.
+        CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
         wv.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -865,6 +895,7 @@ class WebPlayerActivity : ComponentActivity() {
             displayZoomControls = false
             textZoom = textZoomState.intValue.coerceIn(50, 250)
             if (desktopModeState.value) userAgentString = DESKTOP_UA
+            holder.userAgent = userAgentString ?: StreamDataSourceFactory.DEFAULT_MOBILE_UA
         }
 
         wv.setOnTouchListener { _, ev ->
@@ -977,7 +1008,12 @@ class WebPlayerActivity : ComponentActivity() {
                 }
 
                 if (settingsState.value.browserFindWithoutPlay && AdBlockEngine.isLikelyStreamUrl(reqUrl)) {
-                    runOnUiThread { addDetectedStream(holder, reqUrl, holder.title.value) }
+                    val captured = StreamDataSourceFactory.buildHeadersBundleMap(
+                        referer = pageUrl,
+                        userAgent = holder.userAgent,
+                        capturedHeaders = request.requestHeaders ?: emptyMap()
+                    )
+                    runOnUiThread { addDetectedStream(holder, reqUrl, holder.title.value, captured) }
                 }
                 return super.shouldInterceptRequest(view, request)
             }
@@ -1116,14 +1152,33 @@ class WebPlayerActivity : ComponentActivity() {
         holder.blockedRequests.add(0, BlockedRequest(url = url, host = AdBlockEngine.extractHost(url), reason = reason))
     }
 
-    private fun addDetectedStream(holder: BrowserTabHolder, url: String, label: String) {
+    private fun addDetectedStream(
+        holder: BrowserTabHolder,
+        url: String,
+        label: String,
+        headers: Map<String, String> = emptyMap()
+    ) {
         if (AdBlockEngine.isPreRollOrAdStream(url)) {
             recordBlocked(holder, url, "Vídeo de anúncio (pre-roll) ignorado")
             return
         }
-        if (holder.detectedStreams.any { it.url == url }) return
+        val mergedHeaders = if (headers.isNotEmpty()) {
+            headers
+        } else {
+            StreamDataSourceFactory.buildHeadersBundleMap(
+                referer = holder.url.value,
+                userAgent = holder.userAgent
+            )
+        }
+        val existingIdx = holder.detectedStreams.indexOfFirst { it.url == url }
+        if (existingIdx >= 0) {
+            if (headers.isNotEmpty() && holder.detectedStreams[existingIdx].headers.size < mergedHeaders.size) {
+                holder.detectedStreams[existingIdx] = holder.detectedStreams[existingIdx].copy(headers = mergedHeaders)
+            }
+            return
+        }
         val kind = AdBlockEngine.streamKind(url)
-        holder.detectedStreams.add(0, DetectedStream(url = url, label = label.ifBlank { "Vídeo" }, kind = kind))
+        holder.detectedStreams.add(0, DetectedStream(url = url, label = label.ifBlank { "Vídeo" }, kind = kind, headers = mergedHeaders))
     }
 
     private fun navigateInput(raw: String) {

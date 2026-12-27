@@ -50,11 +50,14 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -79,7 +82,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
-import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
@@ -93,6 +96,7 @@ import io.playervrz.app.data.TapAction
 import io.playervrz.app.data.VrEnvironment
 import io.playervrz.app.data.formatDurationMs
 import io.playervrz.app.player.RegularPlayerActivity
+import io.playervrz.app.player.StreamDataSourceFactory
 import io.playervrz.app.ui.theme.PlayerVrzTheme
 import io.playervrz.app.ui.theme.VrzOutline
 import io.playervrz.app.ui.theme.VrzSurface
@@ -100,6 +104,7 @@ import io.playervrz.app.ui.theme.VrzSurface2
 import io.playervrz.app.ui.theme.VrzText
 import io.playervrz.app.ui.theme.VrzTextDim
 import io.playervrz.app.web.VrBrowserActivity
+import io.playervrz.app.web.WebPlayerActivity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -123,10 +128,15 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
     private var mediaUri = ""
     private var mediaTitle = "Vídeo VR"
     private var startPositionMs = 0L
+    private var streamReferer: String? = null
+    private var streamUserAgent: String? = null
+    private var streamHeaders: Map<String, String> = emptyMap()
+    private var sourcePageUrl: String? = null
+    private var retriedWithoutReferer = false
 
     private val currentSettings = mutableStateOf(PlayerVrzSettings())
-    private val screenTypeState = mutableStateOf(ScreenType.DOME_180)
-    private val stereoTypeState = mutableStateOf(StereoType.SBS)
+    private val screenTypeState = mutableStateOf(ScreenType.FLAT)
+    private val stereoTypeState = mutableStateOf(StereoType.MONO)
     private val aspectState = mutableStateOf(AspectMode.SOURCE)
     private val eyeSwapState = mutableStateOf(false)
     private val splitStereoState = mutableStateOf(true)
@@ -134,6 +144,8 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
     private val envState = mutableStateOf(VrEnvironment.CINEMA)
     private val videoAspectState = mutableFloatStateOf(16f / 9f)
     private val isPlayingState = mutableStateOf(false)
+    private val isBufferingState = mutableStateOf(true)
+    private val playerErrorState = mutableStateOf<String?>(null)
     private val isMutedState = mutableStateOf(false)
     private val speedState = mutableFloatStateOf(1.0f)
     private val hudVisibleState = mutableStateOf(true)
@@ -157,6 +169,12 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
         mediaUri = intent.getStringExtra(EXTRA_URI).orEmpty()
         mediaTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "Vídeo VR" }
         startPositionMs = intent.getLongExtra(EXTRA_POS_MS, 0L)
+        streamReferer = intent.getStringExtra(EXTRA_REFERER)
+        streamUserAgent = intent.getStringExtra(EXTRA_USER_AGENT)
+        sourcePageUrl = intent.getStringExtra(EXTRA_SOURCE_PAGE)
+        @Suppress("UNCHECKED_CAST", "DEPRECATION")
+        val rawHeaders = intent.getSerializableExtra(EXTRA_HEADERS) as? HashMap<String, String>
+        streamHeaders = rawHeaders ?: emptyMap()
         val extraScreen = intent.getStringExtra(EXTRA_SCREEN)
         val extraStereo = intent.getStringExtra(EXTRA_STEREO)
         splitStereoState.value = intent.getBooleanExtra(EXTRA_SPLIT, true)
@@ -284,6 +302,52 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                         )
                     }
 
+                    // Buffering spinner so third-party streams never look like a dead black screen
+                    if (isBufferingState.value && playerErrorState.value == null) {
+                        Box(
+                            Modifier
+                                .align(Alignment.Center)
+                                .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 18.dp, vertical = 12.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                CircularProgressIndicator(color = accent, strokeWidth = 2.5.dp, modifier = Modifier.size(20.dp))
+                                Text("Carregando vídeo...", color = Color.White, fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    // Clear playback error overlay with retry & browser fallback
+                    playerErrorState.value?.let { errMsg ->
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = VrzSurface.copy(alpha = 0.96f),
+                            border = BorderStroke(1.dp, VrzOutline),
+                            modifier = Modifier.align(Alignment.Center).padding(horizontal = 28.dp)
+                        ) {
+                            Column(
+                                Modifier.padding(18.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text("Não foi possível reproduzir este link", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                Text(errMsg, color = VrzTextDim, fontSize = 12.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(onClick = {
+                                        retriedWithoutReferer = false
+                                        playerErrorState.value = null
+                                        reloadMedia(stripOriginReferer = false)
+                                    }) { Text("Tentar novamente", fontSize = 12.sp) }
+                                    OutlinedButton(onClick = {
+                                        val fallbackUrl = sourcePageUrl?.takeIf { it.startsWith("http") } ?: mediaUri
+                                        startActivity(WebPlayerActivity.createIntent(this@VrPlayerActivity, fallbackUrl))
+                                        finish()
+                                    }) { Text("Abrir no navegador", fontSize = 12.sp) }
+                                }
+                            }
+                        }
+                    }
+
                     // Animated HUD Overlay
                     AnimatedVisibility(
                         visible = hudVisible,
@@ -341,7 +405,18 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                                         Icon(Icons.Rounded.Public, contentDescription = "Navegador VR", tint = Color.White)
                                     }
                                     IconButton(onClick = {
-                                        startActivity(RegularPlayerActivity.createIntent(this@VrPlayerActivity, mediaUri, mediaTitle))
+                                        startActivity(
+                                            RegularPlayerActivity.createIntent(
+                                                this@VrPlayerActivity,
+                                                mediaUri,
+                                                mediaTitle,
+                                                player?.currentPosition?.coerceAtLeast(0L) ?: 0L,
+                                                referer = streamReferer,
+                                                userAgent = streamUserAgent,
+                                                headers = streamHeaders,
+                                                sourcePageUrl = sourcePageUrl
+                                            )
+                                        )
                                         finish()
                                     }) {
                                         Icon(Icons.Rounded.ViewInAr, contentDescription = "Modo 2D", tint = Color.White)
@@ -483,14 +558,28 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
     }
 
     private fun initPlayer(s: PlayerVrzSettings) {
-        if (mediaUri.isBlank()) return
+        if (mediaUri.isBlank()) {
+            playerErrorState.value = "Link de vídeo vazio."
+            isBufferingState.value = false
+            return
+        }
         val exo = ExoPlayer.Builder(this).build().apply {
-            setMediaItem(MediaItem.fromUri(Uri.parse(mediaUri)))
             volume = if (s.startMuted) 0f else 1f
             setPlaybackSpeed(s.defaultSpeed)
             addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     isPlayingState.value = isPlaying
+                    if (isPlaying) {
+                        isBufferingState.value = false
+                        playerErrorState.value = null
+                    }
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    isBufferingState.value = playbackState == Player.STATE_BUFFERING
+                    if (playbackState == Player.STATE_READY) {
+                        playerErrorState.value = null
+                    }
                 }
 
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -501,13 +590,55 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                         syncRendererConfig()
                     }
                 }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    val isHttp = mediaUri.startsWith("http://") || mediaUri.startsWith("https://")
+                    if (isHttp && !retriedWithoutReferer) {
+                        retriedWithoutReferer = true
+                        isBufferingState.value = true
+                        reloadMedia(stripOriginReferer = true)
+                        return
+                    }
+                    isBufferingState.value = false
+                    playerErrorState.value = when (error.errorCode) {
+                        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+                            "O site bloqueou o acesso direto ao vídeo (${error.message ?: "HTTP 403"}). Abra pelo navegador para assistir."
+                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+                            "Sem resposta do servidor de vídeo. Verifique a conexão ou tente novamente."
+                        PlaybackException.ERROR_CODE_DECODING_FAILED,
+                        PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ->
+                            "Formato de vídeo não suportado diretamente pelo player."
+                        else ->
+                            error.localizedMessage ?: "Erro ao carregar vídeo de terceiro."
+                    }
+                }
             })
-            prepare()
-            if (startPositionMs > 0L && s.resumePlayback) seekTo(startPositionMs)
             pendingVideoSurface?.let { setVideoSurface(it) }
             playWhenReady = true
         }
         player = exo
+        reloadMedia(stripOriginReferer = false)
+    }
+
+    private fun reloadMedia(stripOriginReferer: Boolean) {
+        val exo = player ?: return
+        isBufferingState.value = true
+        playerErrorState.value = null
+        val source = StreamDataSourceFactory.buildMediaSource(
+            context = this,
+            mediaUri = mediaUri,
+            referer = streamReferer,
+            userAgent = streamUserAgent,
+            extraHeaders = streamHeaders,
+            stripOriginReferer = stripOriginReferer
+        )
+        exo.setMediaSource(source)
+        exo.prepare()
+        if (startPositionMs > 0L && currentSettings.value.resumePlayback) {
+            exo.seekTo(startPositionMs)
+        }
+        exo.playWhenReady = true
     }
 
     private fun syncRendererConfig() {
@@ -654,6 +785,10 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
         private const val EXTRA_SCREEN = "vr_screen"
         private const val EXTRA_STEREO = "vr_stereo"
         private const val EXTRA_SPLIT = "vr_split"
+        private const val EXTRA_REFERER = "vr_referer"
+        private const val EXTRA_USER_AGENT = "vr_user_agent"
+        private const val EXTRA_HEADERS = "vr_headers"
+        private const val EXTRA_SOURCE_PAGE = "vr_source_page"
 
         fun createIntent(
             context: Context,
@@ -662,7 +797,11 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
             positionMs: Long = 0L,
             screenType: ScreenType? = null,
             stereoType: StereoType? = null,
-            vrSplit: Boolean = true
+            vrSplit: Boolean = true,
+            referer: String? = null,
+            userAgent: String? = null,
+            headers: Map<String, String> = emptyMap(),
+            sourcePageUrl: String? = null
         ): Intent = Intent(context, VrPlayerActivity::class.java).apply {
             putExtra(EXTRA_URI, uri)
             putExtra(EXTRA_TITLE, title)
@@ -670,6 +809,10 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
             screenType?.let { putExtra(EXTRA_SCREEN, it.key) }
             stereoType?.let { putExtra(EXTRA_STEREO, it.key) }
             putExtra(EXTRA_SPLIT, vrSplit)
+            referer?.let { putExtra(EXTRA_REFERER, it) }
+            userAgent?.let { putExtra(EXTRA_USER_AGENT, it) }
+            if (headers.isNotEmpty()) putExtra(EXTRA_HEADERS, HashMap(headers))
+            sourcePageUrl?.let { putExtra(EXTRA_SOURCE_PAGE, it) }
         }
     }
 }

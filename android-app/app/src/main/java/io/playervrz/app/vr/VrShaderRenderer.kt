@@ -8,6 +8,7 @@ import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.GLUtils
 import android.opengl.Matrix
+import android.util.Log
 import io.playervrz.app.data.AspectMode
 import io.playervrz.app.data.PlayerVrzSettings
 import io.playervrz.app.data.ProjectionKind
@@ -138,6 +139,7 @@ class VrShaderRenderer(
     override fun onSurfaceCreated(gl: GL10?, configEgl: EGLConfig?) {
         GLES20.glEnable(GLES20.GL_DEPTH_TEST)
         GLES20.glDepthFunc(GLES20.GL_LEQUAL)
+        GLES20.glDisable(GLES20.GL_CULL_FACE)
         Matrix.setIdentityM(texMatrix, 0)
 
         quadBuffer = makeFloatBuffer(floatArrayOf(
@@ -228,8 +230,10 @@ class VrShaderRenderer(
         val s = cfg.settings
 
         if (frameAvailable) {
-            surfaceTexture?.updateTexImage()
-            surfaceTexture?.getTransformMatrix(texMatrix)
+            runCatching {
+                surfaceTexture?.updateTexImage()
+                surfaceTexture?.getTransformMatrix(texMatrix)
+            }
             frameAvailable = false
         }
 
@@ -611,6 +615,11 @@ class VrShaderRenderer(
         val shader = GLES20.glCreateShader(type)
         GLES20.glShaderSource(shader, src)
         GLES20.glCompileShader(shader)
+        val status = IntArray(1)
+        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
+        if (status[0] == 0) {
+            Log.e("VrShaderRenderer", "Shader compile error: ${GLES20.glGetShaderInfoLog(shader)}")
+        }
         return shader
     }
 
@@ -619,6 +628,11 @@ class VrShaderRenderer(
         GLES20.glAttachShader(p, compileShader(GLES20.GL_VERTEX_SHADER, vs))
         GLES20.glAttachShader(p, compileShader(GLES20.GL_FRAGMENT_SHADER, fs))
         GLES20.glLinkProgram(p)
+        val status = IntArray(1)
+        GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, status, 0)
+        if (status[0] == 0) {
+            Log.e("VrShaderRenderer", "Program link error: ${GLES20.glGetProgramInfoLog(p)}")
+        }
         return p
     }
 

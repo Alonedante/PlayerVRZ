@@ -10,19 +10,25 @@ import android.util.Rational
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,7 +45,8 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
-import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import io.playervrz.app.PlayerVrzApp
@@ -48,7 +55,11 @@ import io.playervrz.app.data.ScreenType
 import io.playervrz.app.data.StereoType
 import io.playervrz.app.ui.theme.PlayerVrzTheme
 import io.playervrz.app.ui.theme.VrzAccent
+import io.playervrz.app.ui.theme.VrzOutline
+import io.playervrz.app.ui.theme.VrzSurface
+import io.playervrz.app.ui.theme.VrzTextDim
 import io.playervrz.app.vr.VrPlayerActivity
+import io.playervrz.app.web.WebPlayerActivity
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -57,6 +68,12 @@ class RegularPlayerActivity : ComponentActivity() {
     private lateinit var player: ExoPlayer
     private var mediaUri = ""
     private var mediaTitle = "PlayerVRZ 2D"
+    private var streamReferer: String? = null
+    private var streamUserAgent: String? = null
+    private var streamHeaders: Map<String, String> = emptyMap()
+    private var sourcePageUrl: String? = null
+    private var retriedWithoutReferer = false
+    private var errorText by mutableStateOf<String?>(null)
     private var inPip by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -67,14 +84,32 @@ class RegularPlayerActivity : ComponentActivity() {
         mediaUri = intent.getStringExtra(EXTRA_URI).orEmpty()
         mediaTitle = intent.getStringExtra(EXTRA_TITLE) ?: "Vídeo 2D"
         val startPos = intent.getLongExtra(EXTRA_POS_MS, 0L)
+        streamReferer = intent.getStringExtra(EXTRA_REFERER)
+        streamUserAgent = intent.getStringExtra(EXTRA_USER_AGENT)
+        sourcePageUrl = intent.getStringExtra(EXTRA_SOURCE_PAGE)
+        @Suppress("UNCHECKED_CAST", "DEPRECATION")
+        val rawHeaders = intent.getSerializableExtra(EXTRA_HEADERS) as? HashMap<String, String>
+        streamHeaders = rawHeaders ?: emptyMap()
 
         player = ExoPlayer.Builder(this).build().apply {
-            if (mediaUri.isNotBlank()) {
-                setMediaItem(MediaItem.fromUri(Uri.parse(mediaUri)))
-                prepare()
-                if (startPos > 0L) seekTo(startPos)
-                playWhenReady = true
-            }
+            addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_READY) errorText = null
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    val isHttp = mediaUri.startsWith("http://") || mediaUri.startsWith("https://")
+                    if (isHttp && !retriedWithoutReferer) {
+                        retriedWithoutReferer = true
+                        loadSource(stripOriginReferer = true, seekMs = currentPosition.coerceAtLeast(0L))
+                        return
+                    }
+                    errorText = error.localizedMessage ?: "O site bloqueou ou expirou este link de vídeo."
+                }
+            })
+        }
+        if (mediaUri.isNotBlank()) {
+            loadSource(stripOriginReferer = false, seekMs = startPos)
         }
 
         lifecycleScope.launch {
@@ -117,7 +152,18 @@ class RegularPlayerActivity : ComponentActivity() {
                                 }
                                 IconButton(onClick = {
                                     val pos = player.currentPosition.coerceAtLeast(0L)
-                                    startActivity(VrPlayerActivity.createIntent(this@RegularPlayerActivity, mediaUri, mediaTitle, pos))
+                                    startActivity(
+                                        VrPlayerActivity.createIntent(
+                                            this@RegularPlayerActivity,
+                                            mediaUri,
+                                            mediaTitle,
+                                            pos,
+                                            referer = streamReferer,
+                                            userAgent = streamUserAgent,
+                                            headers = streamHeaders,
+                                            sourcePageUrl = sourcePageUrl
+                                        )
+                                    )
                                     finish()
                                 }) {
                                     Icon(Icons.Rounded.ViewInAr, contentDescription = "Abrir em VR", tint = VrzAccent)
@@ -125,9 +171,54 @@ class RegularPlayerActivity : ComponentActivity() {
                             }
                         }
                     }
+
+                    errorText?.let { msg ->
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = VrzSurface.copy(alpha = 0.96f),
+                            border = BorderStroke(1.dp, VrzOutline),
+                            modifier = Modifier.align(Alignment.Center).padding(horizontal = 24.dp)
+                        ) {
+                            Column(
+                                Modifier.padding(18.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text("Não foi possível reproduzir este link", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                Text(msg, color = VrzTextDim, fontSize = 12.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(onClick = {
+                                        retriedWithoutReferer = false
+                                        errorText = null
+                                        loadSource(stripOriginReferer = false, seekMs = 0L)
+                                    }) { Text("Tentar novamente", fontSize = 12.sp) }
+                                    OutlinedButton(onClick = {
+                                        val fallback = sourcePageUrl?.takeIf { it.startsWith("http") } ?: mediaUri
+                                        startActivity(WebPlayerActivity.createIntent(this@RegularPlayerActivity, fallback))
+                                        finish()
+                                    }) { Text("Abrir no navegador", fontSize = 12.sp) }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+
+    private fun loadSource(stripOriginReferer: Boolean, seekMs: Long) {
+        val source = StreamDataSourceFactory.buildMediaSource(
+            context = this,
+            mediaUri = mediaUri,
+            referer = streamReferer,
+            userAgent = streamUserAgent,
+            extraHeaders = streamHeaders,
+            stripOriginReferer = stripOriginReferer
+        )
+        player.setMediaSource(source)
+        player.prepare()
+        if (seekMs > 0L) player.seekTo(seekMs)
+        player.playWhenReady = true
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean) {
@@ -174,12 +265,28 @@ class RegularPlayerActivity : ComponentActivity() {
         const val EXTRA_URI = "extra_uri"
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_POS_MS = "extra_pos_ms"
+        const val EXTRA_REFERER = "extra_referer"
+        const val EXTRA_USER_AGENT = "extra_user_agent"
+        const val EXTRA_HEADERS = "extra_headers"
+        const val EXTRA_SOURCE_PAGE = "extra_source_page"
 
-        fun createIntent(context: Context, uri: String, title: String, posMs: Long = 0L): Intent =
-            Intent(context, RegularPlayerActivity::class.java).apply {
-                putExtra(EXTRA_URI, uri)
-                putExtra(EXTRA_TITLE, title)
-                putExtra(EXTRA_POS_MS, posMs)
-            }
+        fun createIntent(
+            context: Context,
+            uri: String,
+            title: String,
+            posMs: Long = 0L,
+            referer: String? = null,
+            userAgent: String? = null,
+            headers: Map<String, String> = emptyMap(),
+            sourcePageUrl: String? = null
+        ): Intent = Intent(context, RegularPlayerActivity::class.java).apply {
+            putExtra(EXTRA_URI, uri)
+            putExtra(EXTRA_TITLE, title)
+            putExtra(EXTRA_POS_MS, posMs)
+            referer?.let { putExtra(EXTRA_REFERER, it) }
+            userAgent?.let { putExtra(EXTRA_USER_AGENT, it) }
+            if (headers.isNotEmpty()) putExtra(EXTRA_HEADERS, HashMap(headers))
+            sourcePageUrl?.let { putExtra(EXTRA_SOURCE_PAGE, it) }
+        }
     }
 }

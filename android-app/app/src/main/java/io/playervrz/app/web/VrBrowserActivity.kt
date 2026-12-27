@@ -96,6 +96,7 @@ import io.playervrz.app.PlayerVrzApp
 import io.playervrz.app.data.BrowserStore
 import io.playervrz.app.data.PendingNavigation
 import io.playervrz.app.data.PlayerVrzSettings
+import io.playervrz.app.player.StreamDataSourceFactory
 import io.playervrz.app.ui.theme.PlayerVrzTheme
 import io.playervrz.app.ui.theme.VrzDanger
 import io.playervrz.app.ui.theme.VrzGreen
@@ -152,6 +153,8 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     private val titleState = mutableStateOf("Navegador VR")
     private val blockedCountState = mutableIntStateOf(0)
     private val detectedVideoUrlState = mutableStateOf<String?>(null)
+    @Volatile private var detectedVideoHeaders: Map<String, String> = emptyMap()
+    @Volatile private var currentUserAgent: String = StreamDataSourceFactory.DEFAULT_MOBILE_UA
     private val showAddressDialog = mutableStateOf(false)
     private val addressInput = mutableStateOf("")
     private val pendingNavState = mutableStateOf<PendingNavigation?>(null)
@@ -286,9 +289,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                                     if (videoUrl != null) {
                                         FilterChip(
                                             selected = true,
-                                            onClick = {
-                                                startActivity(VrPlayerActivity.createIntent(this@VrBrowserActivity, videoUrl, titleState.value, vrSplit = split))
-                                            },
+                                            onClick = { launchDetectedVideoInVr(videoUrl) },
                                             leadingIcon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp)) },
                                             label = { Text("Vídeo em VR", fontSize = 10.sp) },
                                             colors = FilterChipDefaults.filterChipColors(selectedContainerColor = accent, selectedLabelColor = MaterialTheme.colorScheme.onPrimary)
@@ -329,6 +330,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                                     IconButton(onClick = {
                                         desktopModeState.value = !desktopModeState.value
                                         wv.settings.userAgentString = if (desktopModeState.value) DESKTOP_UA else null
+                                        currentUserAgent = wv.settings.userAgentString ?: StreamDataSourceFactory.DEFAULT_MOBILE_UA
                                         wv.reload()
                                     }, modifier = Modifier.size(34.dp)) {
                                         Icon(Icons.Rounded.DesktopWindows, contentDescription = "Desktop", tint = if (desktopModeState.value) accent else VrzTextDim, modifier = Modifier.size(18.dp))
@@ -346,6 +348,27 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                                         Icon(Icons.Rounded.Close, contentDescription = "Sair", tint = VrzDanger, modifier = Modifier.size(18.dp))
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // Prominent handoff banner when a 3rd-party HTML5 video is detected (software-canvas WebView hides hardware <video>)
+                    if (videoUrl != null) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = accent.copy(alpha = 0.94f),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 12.dp)
+                                .clickable { launchDetectedVideoInVr(videoUrl) }
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
+                                Text("Vídeo detectado · Toque para assistir em VR", color = MaterialTheme.colorScheme.onPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -532,7 +555,8 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView(wv: WebView) {
-        CookieManager.getInstance().setAcceptThirdPartyCookies(wv, false)
+        // Allow third-party iframe cookies so embedded video players (Blogger, anime hosts, etc.) authenticate properly.
+        CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
         wv.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -543,6 +567,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             useWideViewPort = true
             loadWithOverviewMode = true
             userAgentString = if (desktopModeState.value) DESKTOP_UA else null
+            currentUserAgent = userAgentString ?: StreamDataSourceFactory.DEFAULT_MOBILE_UA
         }
 
         wv.addJavascriptInterface(object {
@@ -570,6 +595,12 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                     if (!AdBlockEngine.isPreRollOrAdStream(streamUrl) &&
                         !AdBlockEngine.isLikelyAdUrl(streamUrl, urlState.value, settingsState.value.adBlockLevel)
                     ) {
+                        if (detectedVideoHeaders.isEmpty()) {
+                            detectedVideoHeaders = StreamDataSourceFactory.buildHeadersBundleMap(
+                                referer = urlState.value,
+                                userAgent = currentUserAgent
+                            )
+                        }
                         detectedVideoUrlState.value = streamUrl
                         if (label.isNotBlank()) titleState.value = label
                     } else {
@@ -585,6 +616,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                     urlState.value = url
                     blockedCountState.intValue = 0
                     detectedVideoUrlState.value = null
+                    detectedVideoHeaders = emptyMap()
                     browserStore.recordVisitedHost(AdBlockEngine.extractHost(url), settingsState.value.privateSession)
                 }
             }
@@ -616,6 +648,12 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                     return AdBlockEngine.emptyResponse()
                 }
                 if (AdBlockEngine.isLikelyStreamUrl(reqUrl)) {
+                    val captured = StreamDataSourceFactory.buildHeadersBundleMap(
+                        referer = urlState.value,
+                        userAgent = currentUserAgent,
+                        capturedHeaders = request.requestHeaders ?: emptyMap()
+                    )
+                    detectedVideoHeaders = captured
                     runOnUiThread { detectedVideoUrlState.value = reqUrl }
                 }
                 return super.shouldInterceptRequest(view, request)
@@ -743,9 +781,27 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
+    private fun launchDetectedVideoInVr(videoUrl: String) {
+        val pageUrl = urlState.value
+        webView?.onPause()
+        startActivity(
+            VrPlayerActivity.createIntent(
+                context = this,
+                uri = videoUrl,
+                title = titleState.value,
+                vrSplit = splitStereoState.value,
+                referer = pageUrl,
+                userAgent = currentUserAgent,
+                headers = detectedVideoHeaders,
+                sourcePageUrl = pageUrl
+            )
+        )
+    }
+
     override fun onResume() {
         super.onResume()
         running = true
+        webView?.onResume()
         glSurfaceView?.onResume()
         rotationSensor?.let { sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
         mainHandler.post(drawFrameLoop)
@@ -756,6 +812,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
         mainHandler.removeCallbacks(drawFrameLoop)
         rotationSensor?.let { sensorManager?.unregisterListener(this, it) }
         glSurfaceView?.onPause()
+        webView?.onPause()
         super.onPause()
     }
 
