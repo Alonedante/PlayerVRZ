@@ -133,8 +133,8 @@ object StreamDataSourceFactory {
             .setUserAgent(ua)
             .setAllowCrossProtocolRedirects(true)
             .setKeepPostFor302Redirects(false)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(25_000)
+            .setConnectTimeoutMs(8_000)
+            .setReadTimeoutMs(18_000)
             .setDefaultRequestProperties(requestProps)
 
         val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)

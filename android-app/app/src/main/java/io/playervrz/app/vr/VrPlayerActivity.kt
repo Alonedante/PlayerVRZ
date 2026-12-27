@@ -139,9 +139,7 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
     private var streamHeaders: Map<String, String> = emptyMap()
     private var sourcePageUrl: String? = null
     private var initialForceHls = false
-    private var retriedIncludeOrigin = false
     private var retriedOriginOnlyReferer = false
-    private var retriedWithoutReferer = false
     private var retriedWithoutCookies = false
     private var retriedDefaultMobileUa = false
     private var retriedForceHls = false
@@ -409,9 +407,7 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                                         Text(errMsg, color = VrzTextDim, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Button(onClick = {
-                                                retriedIncludeOrigin = false
                                                 retriedOriginOnlyReferer = false
-                                                retriedWithoutReferer = false
                                                 retriedWithoutCookies = false
                                                 retriedDefaultMobileUa = false
                                                 retriedForceHls = initialForceHls
@@ -714,13 +710,27 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                             videoSize.height >= 720
                         ) {
                             val combined = "$mediaTitle ${sourcePageUrl.orEmpty()} $mediaUri".lowercase()
-                            if (AdBlockEngine.isDedicatedVrSite(sourcePageUrl) ||
-                                combined.contains("vr180") || combined.contains("180") ||
-                                combined.contains("sbs") || combined.contains("astalavr")
-                            ) {
-                                screenTypeState.value = ScreenType.DOME_180
-                                stereoTypeState.value = StereoType.SBS
-                                didAutoDetectVrFormat = true
+                            val has360Cue = combined.contains("360") || combined.contains("eac")
+                            val hasExplicitSbs = combined.contains("sbs") || combined.contains("hsbs") ||
+                                combined.contains("lr_") || combined.contains("_lr") || combined.contains("3d-sbs")
+                            val hasExplicitMono = combined.contains("mono")
+                            when {
+                                has360Cue && !hasExplicitSbs -> {
+                                    screenTypeState.value = ScreenType.SPHERE_360
+                                    stereoTypeState.value = StereoType.MONO
+                                    didAutoDetectVrFormat = true
+                                }
+                                has360Cue && hasExplicitSbs -> {
+                                    screenTypeState.value = ScreenType.SPHERE_360
+                                    stereoTypeState.value = StereoType.SBS
+                                    didAutoDetectVrFormat = true
+                                }
+                                (combined.contains("vr180") || combined.contains("180") || hasExplicitSbs ||
+                                    (AdBlockEngine.isDedicatedVrSite(sourcePageUrl) && !hasExplicitMono)) -> {
+                                    screenTypeState.value = ScreenType.DOME_180
+                                    stereoTypeState.value = if (hasExplicitMono) StereoType.MONO else StereoType.SBS
+                                    didAutoDetectVrFormat = true
+                                }
                             }
                         }
                         if (stereoTypeState.value == StereoType.SBS && ratio > 2.4f) ratio *= 0.5f
@@ -731,20 +741,9 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
 
                 override fun onPlayerError(error: PlaybackException) {
                     val isHttp = mediaUri.startsWith("http://") || mediaUri.startsWith("https://")
-                    if (isHttp && !retriedIncludeOrigin) {
-                        retriedIncludeOrigin = true
-                        isBufferingState.value = true
-                        reloadMedia(
-                            stripOriginReferer = false,
-                            originOnlyReferer = false,
-                            includeOrigin = true,
-                            stripCookies = false,
-                            useDefaultUa = false,
-                            forceHls = initialForceHls
-                        )
-                        return
-                    }
-                    if (isHttp && !retriedOriginOnlyReferer) {
+                    val causeMsg = error.cause?.message.orEmpty()
+                    val isHardGone = causeMsg.contains("404") || causeMsg.contains("410") || causeMsg.contains("451")
+                    if (isHttp && !isHardGone && !retriedOriginOnlyReferer) {
                         retriedOriginOnlyReferer = true
                         isBufferingState.value = true
                         reloadMedia(
@@ -757,20 +756,7 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                         )
                         return
                     }
-                    if (isHttp && !retriedWithoutReferer) {
-                        retriedWithoutReferer = true
-                        isBufferingState.value = true
-                        reloadMedia(
-                            stripOriginReferer = true,
-                            originOnlyReferer = false,
-                            includeOrigin = false,
-                            stripCookies = false,
-                            useDefaultUa = false,
-                            forceHls = initialForceHls
-                        )
-                        return
-                    }
-                    if (isHttp && !retriedWithoutCookies) {
+                    if (isHttp && !isHardGone && !retriedWithoutCookies) {
                         retriedWithoutCookies = true
                         isBufferingState.value = true
                         reloadMedia(
@@ -785,7 +771,7 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                     }
                     val deviceUa = StreamDataSourceFactory.resolveDefaultUserAgent(this@VrPlayerActivity)
                     val customUa = !streamUserAgent.isNullOrBlank() && streamUserAgent != deviceUa
-                    if (isHttp && customUa && !retriedDefaultMobileUa) {
+                    if (isHttp && !isHardGone && customUa && !retriedDefaultMobileUa) {
                         retriedDefaultMobileUa = true
                         isBufferingState.value = true
                         reloadMedia(
@@ -801,7 +787,7 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                     val pathLower = mediaUri.lowercase().substringBefore('?').substringBefore('#')
                     val looksProgressive = pathLower.endsWith(".mp4") || pathLower.endsWith(".webm") ||
                         pathLower.endsWith(".mkv") || pathLower.endsWith(".mov") || pathLower.endsWith(".m4v")
-                    if (isHttp && !initialForceHls && !looksProgressive && !retriedForceHls) {
+                    if (isHttp && !isHardGone && !initialForceHls && !looksProgressive && !retriedForceHls) {
                         retriedForceHls = true
                         isBufferingState.value = true
                         reloadMedia(
@@ -1161,17 +1147,25 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
     private fun detectFormatFromTitle(title: String, pageUrl: String? = null, uri: String? = null): Pair<ScreenType, StereoType>? {
         val t = "$title ${pageUrl.orEmpty()} ${uri.orEmpty()}".lowercase()
         val isDedicatedVr = AdBlockEngine.isDedicatedVrSite(pageUrl) || AdBlockEngine.isDedicatedVrSite(uri)
-        val stereo = when {
-            t.contains("hsbs") || t.contains("sbs") || t.contains("lr_") || t.contains("_lr") || t.contains("3d-sbs") || isDedicatedVr -> StereoType.SBS
-            t.contains("htb") || t.contains("tab") || t.contains("_tb") || t.contains("ou_") || t.contains("over-under") -> StereoType.TB
-            else -> null
-        }
+        val hasExplicitSbs = t.contains("hsbs") || t.contains("sbs") || t.contains("lr_") || t.contains("_lr") || t.contains("3d-sbs")
+        val hasExplicitTb = t.contains("htb") || t.contains("tab") || t.contains("_tb") || t.contains("ou_") || t.contains("over-under")
+        val hasExplicitMono = t.contains("mono")
         val screen = when {
             t.contains("eac") -> ScreenType.EAC_360
             t.contains("360") -> ScreenType.SPHERE_360
             t.contains("220") -> ScreenType.DOME_220
             t.contains("270") -> ScreenType.DOME_270
-            t.contains("vr180") || t.contains("180_") || t.contains("_180") || t.contains("180.") || t.contains("fisheye") || isDedicatedVr -> ScreenType.DOME_180
+            t.contains("vr180") || t.contains("180_") || t.contains("_180") || t.contains("180.") || t.contains("180°") || t.contains("fisheye") -> ScreenType.DOME_180
+            isDedicatedVr -> ScreenType.DOME_180
+            else -> null
+        }
+        val is360 = screen == ScreenType.SPHERE_360 || screen == ScreenType.EAC_360
+        val stereo = when {
+            hasExplicitSbs -> StereoType.SBS
+            hasExplicitTb -> StereoType.TB
+            hasExplicitMono -> StereoType.MONO
+            is360 -> StereoType.MONO
+            isDedicatedVr -> StereoType.SBS
             else -> null
         }
         if (screen == null && stereo == null) return null

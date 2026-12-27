@@ -304,10 +304,14 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
             val isHttps = activeUrl.startsWith("https://")
             val isBookmarked = bookmarksState.any { it.url == activeUrl }
 
+            val siteVrActive = siteXrActiveState.value
+            val isAstalaVr = activeHost.contains("astalavr", ignoreCase = true)
+
             PlayerVrzTheme(privateSession = s.privateSession) {
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
                     Column(Modifier.fillMaxSize()) {
-                        // Clean OLED Top Bar matching reference browser (← → [🔒 host] ↻ ⋮)
+                        // Clean OLED Top Bar matching reference browser (hidden automatically during site VR / fullscreen!)
+                        if (!siteVrActive && customFullscreenView.value == null) {
                         Surface(color = Color(0xFF06070A), modifier = Modifier.fillMaxWidth()) {
                             Column {
                                 Row(
@@ -561,9 +565,10 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
                                 }
                             }
                         }
+                        }
 
                         // Find in page bar
-                        AnimatedVisibility(visible = showFindBar.value) {
+                        AnimatedVisibility(visible = showFindBar.value && !siteVrActive) {
                             Surface(color = VrzSurface2, modifier = Modifier.fillMaxWidth()) {
                                 Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     OutlinedTextField(
@@ -588,8 +593,8 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
                             }
                         }
 
-                        // Floating Detected Media Banner (matches reference "Reproduzir mídia detectada")
-                        AnimatedVisibility(visible = streamCount > 0 && !mediaBannerDismissed.value) {
+                        // Floating Detected Media Banner (hidden during site VR so it never overlaps stereo players)
+                        AnimatedVisibility(visible = streamCount > 0 && !mediaBannerDismissed.value && !siteVrActive && customFullscreenView.value == null) {
                             Box(
                                 Modifier
                                     .fillMaxWidth()
@@ -651,8 +656,8 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
                                 modifier = Modifier.fillMaxSize()
                             )
 
-                            // Sleek floating bottom "Assistir em VR" pill (matches reference AstalaVR flow)
-                            if (streamCount > 0 && !vrPillDismissed.value && customFullscreenView.value == null) {
+                            // Sleek floating bottom "Assistir em VR" pill (never overlaps active site VR or AstalaVR's built-in stereo player)
+                            if (streamCount > 0 && !vrPillDismissed.value && !siteVrActive && !isAstalaVr && customFullscreenView.value == null) {
                                 Surface(
                                     shape = RoundedCornerShape(24.dp),
                                     color = Color(0xFF192447).copy(alpha = 0.94f),
@@ -724,6 +729,26 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
                     // Custom Fullscreen Video View (clean, unobstructed HTML5 fullscreen)
                     customFullscreenView.value?.let { fsView ->
                         AndroidView(factory = { fsView }, modifier = Modifier.fillMaxSize().background(Color.Black))
+                    }
+
+                    // Minimal discreet exit icon when a site's WebXR VR session is running fullscreen
+                    if (siteVrActive) {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = Color.Black.copy(alpha = 0.58f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(start = 10.dp, top = 10.dp)
+                                .clickable { exitSiteVrSessionUi(endXr = true) }
+                        ) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Sair do modo VR",
+                                tint = Color.White,
+                                modifier = Modifier.padding(7.dp).size(18.dp)
+                            )
+                        }
                     }
 
                     // Popup / New Page / Redirect Confirmation Dialog (ALWAYS asks!)
