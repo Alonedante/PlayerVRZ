@@ -51,7 +51,9 @@ data class VrRenderConfig(
     val hudCenterY: Float = -1.78f,
     val hudCurveDeg: Float = 24f,
     val hudAspect: Float = VrFloatingHud.TEX_W.toFloat() / VrFloatingHud.TEX_H.toFloat(),
-    val hudAlphaTarget: Float = 0f
+    val hudAlphaTarget: Float = 0f,
+    val topRecenterEnabled: Boolean = false,
+    val topRecenterAlphaTarget: Float = 0.78f
 )
 
 /**
@@ -111,6 +113,13 @@ class VrShaderRenderer(
     private var pendingHudBitmap: Bitmap? = null
     private var hudAlpha = 0f
 
+    // Dedicated GL_TEXTURE_2D for fixed upper-view 3D "Centralizar" button (follows yaw so it's always reachable)
+    private var topBarTexId = 0
+    private var topBarTexInitialized = false
+    private val topBarLock = Any()
+    private var pendingTopBarBitmap: Bitmap? = null
+    private var topBarAlpha = 0.78f
+
     // Programs
     private var roomProgram = 0
     private var screenProgram = 0
@@ -123,6 +132,7 @@ class VrShaderRenderer(
     // Meshes
     private var screenMesh: GlMesh? = null
     private var hudMesh: GlMesh? = null
+    private var topBarMesh: GlMesh? = null
     private var haloMesh: GlMesh? = null
     private var roomMesh: GlMesh? = null
     private lateinit var quadBuffer: FloatBuffer
@@ -148,16 +158,20 @@ class VrShaderRenderer(
     @Volatile private var touchYawDeg = 0f
     @Volatile private var touchPitchDeg = 0f
     @Volatile private var yawOffsetDeg = 0f
+    @Volatile private var pitchOffsetDeg = 0f
+    @Volatile private var hasInitialPose = false
     @Volatile private var prevTargetYaw = 0f
     @Volatile private var prevTargetPitch = 0f
 
-    private var smoothYaw = 0f
-    private var smoothPitch = 0f
+    @Volatile private var smoothYaw = 0f
+    @Volatile private var smoothPitch = 0f
     private var smoothRoll = 0f
 
     private val projMatrix = FloatArray(16)
     private val viewMatrix = FloatArray(16)
     private val mvpMatrix = FloatArray(16)
+    private val topBarViewMatrix = FloatArray(16)
+    private val topBarMvpMatrix = FloatArray(16)
 
     // Current look direction vector for raycasting in VrBrowserActivity
     @Volatile private var lookX = 0f
@@ -183,6 +197,8 @@ class VrShaderRenderer(
         browserTexInitialized = false
         hudTexId = create2dTexture()
         hudTexInitialized = false
+        topBarTexId = create2dTexture()
+        topBarTexInitialized = false
         surfaceTexture = SurfaceTexture(oesTexId).apply {
             setOnFrameAvailableListener(this@VrShaderRenderer)
         }
@@ -195,6 +211,16 @@ class VrShaderRenderer(
         haloProgram = linkProgram(SCREEN_VS, HALO_FS)
         lensProgram = linkProgram(LENS_VS, LENS_FS)
         reticleProgram = linkProgram(RETICLE_VS, RETICLE_FS)
+
+        topBarMesh = VrRoomGeometry.buildCurvedPanel(
+            distanceM = VrTopRecenterButton.DISTANCE_M,
+            widthM = VrTopRecenterButton.WIDTH_M,
+            aspect = VrTopRecenterButton.ASPECT,
+            curvatureDeg = VrTopRecenterButton.CURVE_DEG,
+            cols = 16,
+            rows = 2,
+            centerY = VrTopRecenterButton.CENTER_Y
+        )
 
         haloMesh = VrRoomGeometry.buildCurvedPanel(
             distanceM = 7.4f,
@@ -314,6 +340,22 @@ class VrShaderRenderer(
             }
         }
 
+        // Upload latest fixed upper-view 3D "Centralizar" button texture
+        synchronized(topBarLock) {
+            pendingTopBarBitmap?.let { bmp ->
+                if (!bmp.isRecycled) {
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, topBarTexId)
+                    if (!topBarTexInitialized) {
+                        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+                        topBarTexInitialized = true
+                    } else {
+                        GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bmp)
+                    }
+                }
+                pendingTopBarBitmap = null
+            }
+        }
+
         if (screenDirty) {
             screenMesh = if (cfg.browserMode) {
                 VrRoomGeometry.buildCurvedPanel(
@@ -363,6 +405,7 @@ class VrShaderRenderer(
         }
 
         hudAlpha += (cfg.hudAlphaTarget.coerceIn(0f, 1f) - hudAlpha) * 0.16f
+        topBarAlpha += (cfg.topRecenterAlphaTarget.coerceIn(0f, 1f) - topBarAlpha) * 0.18f
 
         recreateFbosIfNeeded()
         updateSmoothPose(cfg)
@@ -434,7 +477,8 @@ class VrShaderRenderer(
         val useGyro = s.gyroscopeEnabled && !s.holdFront
         val desiredYaw = (if (useGyro) (targetYawDeg - yawOffsetDeg) else 0f) + touchYawDeg
         val pitchSign = if (s.invertVerticalLook) -1f else 1f
-        val desiredPitch = ((if (useGyro) targetPitchDeg * pitchSign else 0f) + touchPitchDeg).coerceIn(-82f, 82f)
+        val relPitch = (targetPitchDeg - pitchOffsetDeg) * pitchSign
+        val desiredPitch = ((if (useGyro) relPitch else 0f) + touchPitchDeg).coerceIn(-82f, 82f)
         val desiredRoll = if (useGyro) targetRollDeg.coerceIn(-45f, 45f) else 0f
 
         val predFactor = (s.posePredictionMs / 120f).coerceIn(0f, 0.5f)
@@ -608,6 +652,40 @@ class VrShaderRenderer(
             GLES20.glEnable(GLES20.GL_DEPTH_TEST)
         }
 
+        // 2c. Fixed Upper-View 3D "Centralizar" pill (yaw-locked so it's ALWAYS reachable above you!)
+        val tbMesh = topBarMesh
+        if (cfg.topRecenterEnabled && topBarTexInitialized && topBarAlpha > 0.02f && tbMesh != null) {
+            Matrix.setIdentityM(topBarViewMatrix, 0)
+            Matrix.translateM(topBarViewMatrix, 0, -eyeOffsetX, 0f, 0f)
+            Matrix.rotateM(topBarViewMatrix, 0, -smoothRoll, 0f, 0f, 1f)
+            Matrix.rotateM(topBarViewMatrix, 0, -smoothPitch, 1f, 0f, 0f)
+            Matrix.multiplyMM(topBarMvpMatrix, 0, projMatrix, 0, topBarViewMatrix, 0)
+
+            GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glUseProgram(hudProgram)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, topBarTexId)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(hudProgram, "uTex"), 0)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(hudProgram, "uAlpha"), topBarAlpha.coerceIn(0f, 1f))
+            GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(hudProgram, "uMvp"), 1, false, topBarMvpMatrix, 0)
+            val tp = GLES20.glGetAttribLocation(hudProgram, "aPos")
+            val tuv = GLES20.glGetAttribLocation(hudProgram, "aUv")
+            tbMesh.positions.position(0)
+            tbMesh.uvs?.position(0)
+            GLES20.glEnableVertexAttribArray(tp)
+            GLES20.glEnableVertexAttribArray(tuv)
+            GLES20.glVertexAttribPointer(tp, 3, GLES20.GL_FLOAT, false, 0, tbMesh.positions)
+            GLES20.glVertexAttribPointer(tuv, 2, GLES20.GL_FLOAT, false, 0, tbMesh.uvs)
+            tbMesh.indices.position(0)
+            GLES20.glDrawElements(GLES20.GL_TRIANGLES, tbMesh.indexCount, GLES20.GL_UNSIGNED_SHORT, tbMesh.indices)
+            GLES20.glDisableVertexAttribArray(tp)
+            GLES20.glDisableVertexAttribArray(tuv)
+            GLES20.glDisable(GLES20.GL_BLEND)
+            GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+        }
+
         // 3. Gaze Reticle / Fuse Progress Ring (drawn centered in camera space)
         if (drawReticle) {
             GLES20.glDisable(GLES20.GL_DEPTH_TEST)
@@ -690,6 +768,21 @@ class VrShaderRenderer(
     }
 
     fun setHeadAngles(yawDeg: Float, pitchDeg: Float, rollDeg: Float) {
+        if (!hasInitialPose) {
+            targetYawDeg = yawDeg
+            targetPitchDeg = pitchDeg
+            targetRollDeg = rollDeg
+            prevTargetYaw = yawDeg
+            prevTargetPitch = pitchDeg
+            yawOffsetDeg = yawDeg
+            pitchOffsetDeg = pitchDeg.coerceIn(-75f, 75f)
+            touchYawDeg = 0f
+            touchPitchDeg = 0f
+            smoothYaw = 0f
+            smoothPitch = 0f
+            hasInitialPose = true
+            return
+        }
         if (config.settings.idleDriftCorrection) {
             if (abs(angleDelta(yawDeg, targetYawDeg)) > 0.04f) targetYawDeg = yawDeg
             if (abs(pitchDeg - targetPitchDeg) > 0.04f) targetPitchDeg = pitchDeg
@@ -701,6 +794,10 @@ class VrShaderRenderer(
         }
     }
 
+    fun resetInitialPose() {
+        hasInitialPose = false
+    }
+
     fun addTouchDrag(dxDeg: Float, dyDeg: Float) {
         touchYawDeg = (touchYawDeg + dxDeg) % 360f
         touchPitchDeg = (touchPitchDeg + dyDeg).coerceIn(-80f, 80f)
@@ -708,9 +805,16 @@ class VrShaderRenderer(
 
     fun recenter() {
         yawOffsetDeg = targetYawDeg
+        pitchOffsetDeg = targetPitchDeg.coerceIn(-75f, 75f)
         touchYawDeg = 0f
         touchPitchDeg = 0f
+        smoothYaw = 0f
+        smoothPitch = 0f
     }
+
+    fun getLookPitchDeg(): Float = smoothPitch
+
+    fun getLookYawDeg(): Float = angleDelta(smoothYaw, 0f)
 
     fun getLookDirection(out: FloatArray) {
         out[0] = lookX
@@ -734,6 +838,12 @@ class VrShaderRenderer(
     fun submitHudBitmap(bitmap: Bitmap) {
         synchronized(hudLock) {
             pendingHudBitmap = bitmap
+        }
+    }
+
+    fun submitTopBarBitmap(bitmap: Bitmap) {
+        synchronized(topBarLock) {
+            pendingTopBarBitmap = bitmap
         }
     }
 

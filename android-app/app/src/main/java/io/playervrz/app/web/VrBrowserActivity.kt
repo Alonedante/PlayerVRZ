@@ -116,6 +116,7 @@ import io.playervrz.app.vr.VrPlayerActivity
 import io.playervrz.app.vr.VrRenderConfig
 import io.playervrz.app.vr.VrRoomGeometry
 import io.playervrz.app.vr.VrShaderRenderer
+import io.playervrz.app.vr.VrTopRecenterButton
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -211,6 +212,16 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     private var kbGazeSinceMs = 0L
     private var kbClickedThisHold = false
     private var lastKbSignature = ""
+
+    // Fixed upper-view 3D "Centralizar" button (always reachable, even if turned backwards!)
+    private val topBarBitmapA: Bitmap = Bitmap.createBitmap(VrTopRecenterButton.TEX_W, VrTopRecenterButton.TEX_H, Bitmap.Config.ARGB_8888)
+    private val topBarBitmapB: Bitmap = Bitmap.createBitmap(VrTopRecenterButton.TEX_W, VrTopRecenterButton.TEX_H, Bitmap.Config.ARGB_8888)
+    private var useTopBarBufferA = true
+    private var topBarHovered = false
+    private var topBarGazeSinceMs = 0L
+    private var topBarCooldownUntilMs = 0L
+    private var topBarJustCenteredUntilMs = 0L
+    private var lastTopBarSignature = ""
 
     private val drawFrameLoop = object : Runnable {
         override fun run() {
@@ -539,11 +550,81 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
         }
     }
 
+    private fun triggerRecenterWithFeedback(now: Long) {
+        renderer?.recenter()
+        topBarHovered = false
+        topBarGazeSinceMs = 0L
+        topBarCooldownUntilMs = now + VrTopRecenterButton.COOLDOWN_MS
+        topBarJustCenteredUntilMs = now + 950L
+        renderTopBarIfNeeded(force = true, hovered = false, progress = 0f, now = now)
+    }
+
+    private fun renderTopBarIfNeeded(force: Boolean = false, hovered: Boolean, progress: Float, now: Long) {
+        val r = renderer ?: return
+        val lookYaw = r.getLookYawDeg()
+        val justCentered = now < topBarJustCenteredUntilMs
+        val yawBucket = when {
+            lookYaw > 42f -> 1
+            lookYaw < -42f -> -1
+            else -> 0
+        }
+        val progStep = (progress * 12f).toInt()
+        val sig = "$hovered|$progStep|$yawBucket|$justCentered"
+        if (!force && sig == lastTopBarSignature) return
+        lastTopBarSignature = sig
+        val target = if (useTopBarBufferA) topBarBitmapA else topBarBitmapB
+        VrTopRecenterButton.draw(
+            bitmap = target,
+            hovered = hovered,
+            progress = progress,
+            lookYawDeg = lookYaw,
+            justCentered = justCentered
+        )
+        r.submitTopBarBitmap(target)
+        useTopBarBufferA = !useTopBarBufferA
+    }
+
     private fun updateGazeFuse() {
         val r = renderer ?: return
         r.getLookDirection(lookVec)
         val s = settingsState.value
         val now = SystemClock.uptimeMillis()
+
+        // Priority 0: Fixed upper-view 3D "Centralizar" button (always reachable, even if turned backwards!)
+        if (splitStereoState.value) {
+            val lookPitch = r.getLookPitchDeg()
+            val lookYaw = r.getLookYawDeg()
+            val justCentered = now < topBarJustCenteredUntilMs
+            val onTopBar = now >= topBarCooldownUntilMs && VrTopRecenterButton.isPitchHit(lookPitch)
+            val wantTopAlpha = when {
+                onTopBar || justCentered -> 1f
+                lookPitch > 12f || kotlin.math.abs(lookYaw) > 32f -> 0.98f
+                else -> 0.72f
+            }
+            if (onTopBar) {
+                if (!topBarHovered) {
+                    topBarHovered = true
+                    topBarGazeSinceMs = now
+                }
+                val progress = ((now - topBarGazeSinceMs) / VrTopRecenterButton.FUSE_MS).coerceIn(0f, 1f)
+                renderTopBarIfNeeded(hovered = true, progress = progress, now = now)
+                updateGazeUi(progress, true, forceReticle = true, topAlpha = wantTopAlpha)
+                if (progress >= 1f) {
+                    triggerRecenterWithFeedback(now)
+                }
+                return
+            } else {
+                if (topBarHovered) {
+                    topBarHovered = false
+                    topBarGazeSinceMs = 0L
+                }
+                renderTopBarIfNeeded(hovered = false, progress = 0f, now = now)
+                val cur = renderer?.config
+                if (cur != null && kotlin.math.abs(cur.topRecenterAlphaTarget - wantTopAlpha) > 0.04f) {
+                    renderer?.config = cur.copy(topRecenterAlphaTarget = wantTopAlpha)
+                }
+            }
+        }
 
         // Priority 1: 3D Floating VR Keyboard when visible
         if (kbVisible) {
@@ -622,16 +703,19 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
         }
     }
 
-    private fun updateGazeUi(progress: Float, onHit: Boolean, forceReticle: Boolean = false) {
+    private fun updateGazeUi(progress: Float, onHit: Boolean, forceReticle: Boolean = false, topAlpha: Float? = null) {
         val cur = renderer?.config ?: return
+        val nextTopAlpha = topAlpha ?: cur.topRecenterAlphaTarget
         if (kotlin.math.abs(cur.gazeProgress - progress) > 0.02f ||
             cur.showGazeOnHit != onHit ||
-            cur.forceShowReticle != forceReticle
+            cur.forceShowReticle != forceReticle ||
+            kotlin.math.abs(cur.topRecenterAlphaTarget - nextTopAlpha) > 0.04f
         ) {
             renderer?.config = cur.copy(
                 gazeProgress = progress,
                 showGazeOnHit = onHit,
-                forceShowReticle = forceReticle
+                forceShowReticle = forceReticle,
+                topRecenterAlphaTarget = nextTopAlpha
             )
         }
     }
@@ -804,6 +888,10 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             MotionEvent.ACTION_UP -> {
                 val moved = kotlin.math.hypot((ev.x - downTouchX).toDouble(), (ev.y - downTouchY).toDouble())
                 if (moved < 18.0) {
+                    if (topBarHovered) {
+                        triggerRecenterWithFeedback(SystemClock.uptimeMillis())
+                        return true
+                    }
                     if (kbVisible) {
                         val activeKbHit = kbHoveredHit
                         if (activeKbHit != null) {
@@ -1114,7 +1202,9 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             hudCenterY = KB_CENTER_Y,
             hudCurveDeg = KB_CURVE_DEG,
             hudAspect = KB_ASPECT,
-            hudAlphaTarget = if (kbVisible) 1f else 0f
+            hudAlphaTarget = if (kbVisible) 1f else 0f,
+            topRecenterEnabled = splitStereoState.value,
+            topRecenterAlphaTarget = prev?.topRecenterAlphaTarget ?: 0.78f
         )
     }
 
@@ -1168,6 +1258,8 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     override fun onResume() {
         super.onResume()
         running = true
+        renderer?.resetInitialPose()
+        renderTopBarIfNeeded(force = true, hovered = false, progress = 0f, now = SystemClock.uptimeMillis())
         webView?.onResume()
         glSurfaceView?.onResume()
         rotationSensor?.let { sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
@@ -1193,6 +1285,8 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
         if (!frameB.isRecycled) frameB.recycle()
         if (!kbBitmapA.isRecycled) kbBitmapA.recycle()
         if (!kbBitmapB.isRecycled) kbBitmapB.recycle()
+        if (!topBarBitmapA.isRecycled) topBarBitmapA.recycle()
+        if (!topBarBitmapB.isRecycled) topBarBitmapB.recycle()
         super.onDestroy()
     }
 
