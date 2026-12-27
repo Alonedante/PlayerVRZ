@@ -26,10 +26,8 @@ object WebXrCompatBridge {
      */
     fun buildInitScript(defaultStereoSplit: Boolean, skipDedicatedHosts: Boolean = false): String {
         val stereoFlag = if (defaultStereoSplit) "true" else "false"
-        val skipFlag = if (skipDedicatedHosts) "true" else "false"
         return """
 (function() {
-  if ($skipFlag && /(^|\.)(astalavr|deovr)\./i.test(window.location.hostname || '')) return;
   if (window.__vrzWebXrReady) {
     window.__vrzStereoSplit = $stereoFlag;
     return;

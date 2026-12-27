@@ -477,16 +477,23 @@ object AdBlockEngine {
     if (og && og.content) reportStream(resolveStreamUrl(og.content), document.title, '');
     if (/(astalavr|deovr)/i.test(window.location.hostname || '')) {
       var scripts = document.querySelectorAll('script:not([src])');
-      var re = /https?:\\?\/\\?\/[^"'\s<>\\]+?\.(?:mp4|m3u8)(?:\?[^"'\s<>\\]*)?/gi;
+      var re = /https?:\/\/[^"'\s<>]+?\.(?:mp4|m3u8)(?:\?[^"'\s<>]*)?/gi;
       for (var k = 0; k < scripts.length; k++) {
-        var txt = scripts[k].textContent || '';
-        if (txt.length < 20 || txt.length > 180000) continue;
+        var rawTxt = scripts[k].textContent || '';
+        if (rawTxt.length < 20 || rawTxt.length > 180000) continue;
+        var txt = rawTxt
+          .replace(/\\\//g, '/')
+          .replace(/\\u0026/gi, '&')
+          .replace(/\\x26/gi, '&')
+          .replace(/&amp;/gi, '&');
         var m;
         var count = 0;
+        re.lastIndex = 0;
         while ((m = re.exec(txt)) !== null && count < 12) {
-          var clean = m[0].replace(/\\\//g, '/');
+          var clean = m[0].replace(/[,;)\]]+$/, '');
           if (!/preview|thumb|trailer|sample|poster|sprite/i.test(clean)) {
-            reportStream(resolveStreamUrl(clean), document.title, clean.indexOf('.m3u8') !== -1 ? 'HLS' : 'MP4');
+            var hint = clean.indexOf('.m3u8') !== -1 ? 'HLS_FALLBACK' : 'MP4_FALLBACK';
+            reportStream(resolveStreamUrl(clean), document.title, hint);
             count++;
           }
         }

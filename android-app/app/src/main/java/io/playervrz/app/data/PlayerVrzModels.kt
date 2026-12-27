@@ -285,7 +285,8 @@ data class DetectedStream(
     val label: String,
     val kind: String,
     val headers: Map<String, String> = emptyMap(),
-    val likelyAd: Boolean = false
+    val likelyAd: Boolean = false,
+    val capturePriority: Int = 1
 )
 
 data class BlockedRequest(

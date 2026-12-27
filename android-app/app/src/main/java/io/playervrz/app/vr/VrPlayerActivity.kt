@@ -139,7 +139,9 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
     private var streamHeaders: Map<String, String> = emptyMap()
     private var sourcePageUrl: String? = null
     private var initialForceHls = false
+    private var retriedOriginOnlyReferer = false
     private var retriedWithoutReferer = false
+    private var retriedDefaultMobileUa = false
     private var retriedForceHls = false
     private var didAutoDetectVrFormat = false
 
@@ -405,7 +407,9 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                                         Text(errMsg, color = VrzTextDim, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Button(onClick = {
+                                                retriedOriginOnlyReferer = false
                                                 retriedWithoutReferer = false
+                                                retriedDefaultMobileUa = false
                                                 retriedForceHls = initialForceHls
                                                 playerErrorState.value = null
                                                 reloadMedia(stripOriginReferer = false, forceHls = initialForceHls)
@@ -723,16 +727,52 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
 
                 override fun onPlayerError(error: PlaybackException) {
                     val isHttp = mediaUri.startsWith("http://") || mediaUri.startsWith("https://")
+                    if (isHttp && !retriedOriginOnlyReferer) {
+                        retriedOriginOnlyReferer = true
+                        isBufferingState.value = true
+                        reloadMedia(
+                            stripOriginReferer = false,
+                            originOnlyReferer = true,
+                            useDefaultUa = false,
+                            forceHls = initialForceHls
+                        )
+                        return
+                    }
                     if (isHttp && !retriedWithoutReferer) {
                         retriedWithoutReferer = true
                         isBufferingState.value = true
-                        reloadMedia(stripOriginReferer = true, forceHls = initialForceHls)
+                        reloadMedia(
+                            stripOriginReferer = true,
+                            originOnlyReferer = false,
+                            useDefaultUa = false,
+                            forceHls = initialForceHls
+                        )
                         return
                     }
-                    if (isHttp && !retriedForceHls) {
+                    val customUa = !streamUserAgent.isNullOrBlank() && streamUserAgent != StreamDataSourceFactory.DEFAULT_MOBILE_UA
+                    if (isHttp && customUa && !retriedDefaultMobileUa) {
+                        retriedDefaultMobileUa = true
+                        isBufferingState.value = true
+                        reloadMedia(
+                            stripOriginReferer = true,
+                            originOnlyReferer = false,
+                            useDefaultUa = true,
+                            forceHls = initialForceHls
+                        )
+                        return
+                    }
+                    val pathLower = mediaUri.lowercase().substringBefore('?').substringBefore('#')
+                    val looksProgressive = pathLower.endsWith(".mp4") || pathLower.endsWith(".webm") ||
+                        pathLower.endsWith(".mkv") || pathLower.endsWith(".mov") || pathLower.endsWith(".m4v")
+                    if (isHttp && !initialForceHls && !looksProgressive && !retriedForceHls) {
                         retriedForceHls = true
                         isBufferingState.value = true
-                        reloadMedia(stripOriginReferer = false, forceHls = true)
+                        reloadMedia(
+                            stripOriginReferer = false,
+                            originOnlyReferer = false,
+                            useDefaultUa = false,
+                            forceHls = true
+                        )
                         return
                     }
                     isBufferingState.value = false
@@ -757,7 +797,12 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
         reloadMedia(stripOriginReferer = false, forceHls = initialForceHls)
     }
 
-    private fun reloadMedia(stripOriginReferer: Boolean, forceHls: Boolean) {
+    private fun reloadMedia(
+        stripOriginReferer: Boolean,
+        originOnlyReferer: Boolean = false,
+        useDefaultUa: Boolean = false,
+        forceHls: Boolean = false
+    ) {
         val exo = player ?: return
         isBufferingState.value = true
         playerErrorState.value = null
@@ -768,6 +813,8 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
             userAgent = streamUserAgent,
             extraHeaders = streamHeaders,
             stripOriginReferer = stripOriginReferer,
+            originOnlyReferer = originOnlyReferer,
+            useDefaultUa = useDefaultUa,
             forceHls = forceHls
         )
         exo.setMediaSource(source)

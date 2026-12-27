@@ -672,6 +672,7 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
                                             modifier = Modifier.clickable {
                                                 val best = pickBestStreamForVr(tab?.detectedStreams.orEmpty())
                                                 if (best != null) {
+                                                    runCatching { CookieManager.getInstance().flush() }
                                                     val pageUrl = tab?.url?.value
                                                     val ua = tab?.userAgent
                                                     startActivity(
@@ -991,6 +992,7 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
                                             .weight(1f)
                                             .clickable {
                                                 selectedStreamForChoice.value = null
+                                                runCatching { CookieManager.getInstance().flush() }
                                                 val pageUrl = tab?.url?.value
                                                 val ua = tab?.userAgent
                                                 startActivity(
@@ -1158,6 +1160,7 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
     private fun configureWebView(wv: WebView, holder: BrowserTabHolder) {
         // Allow third-party iframe cookies so embedded video players (Blogger, anime hosts, etc.) authenticate;
         // AdBlockEngine still blocks all ad/tracker/popunder domains and pre-rolls.
+        CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
         wv.settings.apply {
             javaScriptEnabled = true
@@ -1176,7 +1179,7 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
             if (desktopModeState.value) userAgentString = DESKTOP_UA
             holder.userAgent = userAgentString ?: StreamDataSourceFactory.DEFAULT_MOBILE_UA
         }
-        WebXrCompatBridge.installDocumentStartScript(wv, defaultStereoSplit = true, skipDedicatedHosts = true)
+        WebXrCompatBridge.installDocumentStartScript(wv, defaultStereoSplit = true, skipDedicatedHosts = false)
 
         wv.setOnTouchListener { _, ev ->
             if (ev.action == MotionEvent.ACTION_DOWN || ev.action == MotionEvent.ACTION_UP) {
@@ -1270,7 +1273,7 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
                     siteXrSessionActive = false
                     hasXrBasePose = false
                     syncXrSensorState()
-                    view?.evaluateJavascript(WebXrCompatBridge.buildInitScript(defaultStereoSplit = true, skipDedicatedHosts = true), null)
+                    view?.evaluateJavascript(WebXrCompatBridge.buildInitScript(defaultStereoSplit = true, skipDedicatedHosts = false), null)
                     browserStore.recordVisitedHost(AdBlockEngine.extractHost(url), settingsState.value.privateSession)
                 }
             }
@@ -1321,7 +1324,7 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
                         userAgent = holder.userAgent,
                         capturedHeaders = request.requestHeaders ?: emptyMap()
                     )
-                    runOnUiThread { addDetectedStream(holder, reqUrl, holder.title.value, captured) }
+                    runOnUiThread { addDetectedStream(holder, reqUrl, holder.title.value, captured, fromNetwork = true) }
                 }
                 return super.shouldInterceptRequest(view, request)
             }
@@ -1494,7 +1497,7 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
     }
 
     private fun injectShield(view: WebView?, url: String?) {
-        view?.evaluateJavascript(WebXrCompatBridge.buildInitScript(defaultStereoSplit = true, skipDedicatedHosts = true), null)
+        view?.evaluateJavascript(WebXrCompatBridge.buildInitScript(defaultStereoSplit = true, skipDedicatedHosts = false), null)
         val host = AdBlockEngine.extractHost(url)
         val js = AdBlockEngine.buildInjectedScript(
             level = settingsState.value.adBlockLevel,
@@ -1510,13 +1513,15 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
         holder.blockedRequests.add(0, BlockedRequest(url = url, host = AdBlockEngine.extractHost(url), reason = reason))
     }
 
-    private fun parseStreamLabelHint(rawLabel: String): Pair<String, String?> {
+    private fun parseStreamLabelHint(rawLabel: String): Triple<String, String?, Boolean> {
         val trimmed = rawLabel.trim()
         return when {
-            trimmed.endsWith(" [HLS]") -> trimmed.removeSuffix(" [HLS]").trim() to "HLS"
-            trimmed.endsWith(" [DASH]") -> trimmed.removeSuffix(" [DASH]").trim() to "DASH"
-            trimmed.endsWith(" [MP4]") -> trimmed.removeSuffix(" [MP4]").trim() to "MP4"
-            else -> trimmed to null
+            trimmed.endsWith(" [HLS_FALLBACK]") -> Triple(trimmed.removeSuffix(" [HLS_FALLBACK]").trim(), "HLS", true)
+            trimmed.endsWith(" [MP4_FALLBACK]") -> Triple(trimmed.removeSuffix(" [MP4_FALLBACK]").trim(), "MP4", true)
+            trimmed.endsWith(" [HLS]") -> Triple(trimmed.removeSuffix(" [HLS]").trim(), "HLS", false)
+            trimmed.endsWith(" [DASH]") -> Triple(trimmed.removeSuffix(" [DASH]").trim(), "DASH", false)
+            trimmed.endsWith(" [MP4]") -> Triple(trimmed.removeSuffix(" [MP4]").trim(), "MP4", false)
+            else -> Triple(trimmed, null, false)
         }
     }
 
@@ -1524,14 +1529,20 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
         holder: BrowserTabHolder,
         url: String,
         label: String,
-        headers: Map<String, String> = emptyMap()
+        headers: Map<String, String> = emptyMap(),
+        fromNetwork: Boolean = false
     ) {
         if (AdBlockEngine.isPreRollOrAdStream(url)) {
             recordBlocked(holder, url, "Vídeo de anúncio (pre-roll) ignorado")
             return
         }
-        val (cleanLabel, hintedKind) = parseStreamLabelHint(label)
+        val (cleanLabel, hintedKind, isScriptFallback) = parseStreamLabelHint(label)
         val kind = hintedKind ?: AdBlockEngine.streamKind(url)
+        val priority = when {
+            fromNetwork -> 2
+            isScriptFallback -> 0
+            else -> 1
+        }
         val mergedHeaders = if (headers.isNotEmpty()) {
             headers
         } else {
@@ -1544,18 +1555,29 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
         if (existingIdx >= 0) {
             val prev = holder.detectedStreams[existingIdx]
             val upgradeKind = hintedKind != null && prev.kind != hintedKind && (hintedKind == "HLS" || hintedKind == "DASH")
-            val betterHeaders = headers.isNotEmpty() && prev.headers.size < mergedHeaders.size
-            if (upgradeKind || betterHeaders) {
+            val betterHeaders = headers.isNotEmpty() && (prev.headers.size < mergedHeaders.size || (fromNetwork && prev.capturePriority < 2))
+            val higherPriority = priority > prev.capturePriority
+            if (upgradeKind || betterHeaders || higherPriority) {
                 holder.detectedStreams[existingIdx] = prev.copy(
                     kind = if (upgradeKind) hintedKind!! else prev.kind,
-                    headers = if (betterHeaders) mergedHeaders else prev.headers
+                    headers = if (betterHeaders) mergedHeaders else prev.headers,
+                    capturePriority = maxOf(prev.capturePriority, priority)
                 )
             }
             return
         }
         mediaBannerDismissed.value = false
         vrPillDismissed.value = false
-        holder.detectedStreams.add(0, DetectedStream(url = url, label = cleanLabel.ifBlank { "Vídeo" }, kind = kind, headers = mergedHeaders))
+        holder.detectedStreams.add(
+            0,
+            DetectedStream(
+                url = url,
+                label = cleanLabel.ifBlank { "Vídeo" },
+                kind = kind,
+                headers = mergedHeaders,
+                capturePriority = priority
+            )
+        )
     }
 
     private fun pickBestStreamForVr(streams: List<DetectedStream>): DetectedStream? {
@@ -1570,7 +1592,8 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
                 "HLS" -> 150
                 else -> 50
             }
-            res * 10 + kindBonus
+            // Live network capture (2) and <video>/fetch/XHR (1) ALWAYS outrank bare script-scraped fallback URLs (0)
+            s.capturePriority * 1_000_000 + res * 10 + kindBonus
         }
     }
 
