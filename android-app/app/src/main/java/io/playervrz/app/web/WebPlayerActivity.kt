@@ -135,7 +135,6 @@ import io.playervrz.app.data.BlockedRequest
 import io.playervrz.app.data.BrowserBookmark
 import io.playervrz.app.data.BrowserStore
 import io.playervrz.app.data.DetectedStream
-import io.playervrz.app.data.HeadsetProfile
 import io.playervrz.app.data.PendingNavigation
 import io.playervrz.app.data.PlayerVrzSettings
 import io.playervrz.app.player.RegularPlayerActivity
@@ -148,9 +147,6 @@ import io.playervrz.app.ui.theme.VrzSurface
 import io.playervrz.app.ui.theme.VrzSurface2
 import io.playervrz.app.ui.theme.VrzText
 import io.playervrz.app.ui.theme.VrzTextDim
-import io.playervrz.app.vr.SiteVrLensCalibrationPanel
-import io.playervrz.app.vr.SiteVrLensConfig
-import io.playervrz.app.vr.SiteVrLensMaskView
 import io.playervrz.app.vr.VrPlayerActivity
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -213,10 +209,6 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
     private val customFullscreenView = mutableStateOf<View?>(null)
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private val siteXrActiveState = mutableStateOf(false)
-    private val siteVrLensOverlayState = mutableStateOf(false)
-    private val siteVrLensBridgePct = mutableStateOf(SiteVrLensConfig.DEFAULT_BRIDGE_PERCENT)
-    private val showSiteLensCalibration = mutableStateOf(false)
-    private var siteLensMaskView: SiteVrLensMaskView? = null
 
     private var webContainer: FrameLayout? = null
     private var clearOnExit = false
@@ -256,17 +248,12 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
         super.onCreate(savedInstanceState)
         browserStore = BrowserStore(this)
         bookmarksState.addAll(browserStore.loadBookmarks())
-        siteVrLensBridgePct.value = SiteVrLensConfig.loadBridgePercent(this)
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         rotationSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
             ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (showSiteLensCalibration.value) {
-                    showSiteLensCalibration.value = false
-                    return
-                }
                 if (siteXrActiveState.value) {
                     exitSiteVrSessionUi(endXr = true)
                     return
@@ -665,138 +652,9 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
                         }
                     }
 
-                    // Custom Fullscreen Video View (for sites using HTML5 fullscreen)
+                    // Custom Fullscreen Video View (clean, unobstructed HTML5 fullscreen)
                     customFullscreenView.value?.let { fsView ->
                         AndroidView(factory = { fsView }, modifier = Modifier.fillMaxSize().background(Color.Black))
-                    }
-
-                    // Pure OLED black rounded lens contour + wide center nose-bridge divider
-                    // (removes harsh flat seam during site-native VR / WebXR / VR-site fullscreen)
-                    val isImmersiveSiteVr = siteXrActiveState.value || customFullscreenView.value != null
-                    val lensMaskOn = siteVrLensOverlayState.value
-                    val isVrSiteNow = AdBlockEngine.isDedicatedVrSite(activeUrl) || siteXrConsumerActive || siteXrActiveState.value
-                    if (isImmersiveSiteVr && lensMaskOn) {
-                        AndroidView(
-                            factory = { ctx ->
-                                SiteVrLensMaskView(ctx).apply {
-                                    updateConfig(currentSiteVrLensConfig())
-                                    siteLensMaskView = this
-                                }
-                            },
-                            update = { mask ->
-                                mask.updateConfig(currentSiteVrLensConfig())
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-
-                    if (isImmersiveSiteVr && (isVrSiteNow || lensMaskOn)) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color.Black.copy(alpha = 0.56f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(10.dp)
-                                .clickable {
-                                    if (siteXrActiveState.value) {
-                                        exitSiteVrSessionUi(endXr = true)
-                                    } else {
-                                        hideCustomView()
-                                    }
-                                }
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Sair do VR", tint = Color.White, modifier = Modifier.size(14.dp))
-                                Text("Sair", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (lensMaskOn) accent.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.56f),
-                                border = BorderStroke(1.dp, if (lensMaskOn) accent else Color.White.copy(alpha = 0.24f)),
-                                modifier = Modifier.clickable {
-                                    siteVrLensOverlayState.value = !lensMaskOn
-                                    if (!siteVrLensOverlayState.value) showSiteLensCalibration.value = false
-                                    hideSystemBars()
-                                }
-                            ) {
-                                Row(
-                                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Visibility, contentDescription = "Lentes VR", tint = Color.White, modifier = Modifier.size(14.dp))
-                                    Text(if (lensMaskOn) "Lentes ON" else "Lentes VR", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                                }
-                            }
-
-                            if (lensMaskOn) {
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (showSiteLensCalibration.value) accent.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.56f),
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
-                                    modifier = Modifier.clickable { showSiteLensCalibration.value = !showSiteLensCalibration.value }
-                                ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.Tune, contentDescription = "Ajustar lentes", tint = Color.White, modifier = Modifier.size(14.dp))
-                                        Text("Ajustar", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                                    }
-                                }
-                            }
-
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = Color.Black.copy(alpha = 0.56f),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
-                                modifier = Modifier.clickable { openCurrentInVrBrowser() }
-                            ) {
-                                Row(
-                                    Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(Icons.Rounded.ViewInAr, contentDescription = "Abrir em modo óptico 3D", tint = accent, modifier = Modifier.size(14.dp))
-                                    Text("3D", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                                }
-                            }
-                        }
-
-                        if (showSiteLensCalibration.value) {
-                            SiteVrLensCalibrationPanel(
-                                settings = settingsState.value,
-                                bridgePercent = siteVrLensBridgePct.value,
-                                sbsMode = true,
-                                showSbsToggle = false,
-                                onSelectPreset = { preset -> applyHeadsetPresetLive(preset) },
-                                onUpdateSettings = { updated -> updateSiteLensSettingsLive(updated) },
-                                onBridgeChange = { pct ->
-                                    siteVrLensBridgePct.value = pct
-                                    SiteVrLensConfig.saveBridgePercent(this@WebPlayerActivity, pct)
-                                    siteLensMaskView?.updateConfig(currentSiteVrLensConfig())
-                                },
-                                onSbsModeChange = {},
-                                onReset = { resetSiteLensDefaults() },
-                                onClose = { showSiteLensCalibration.value = false },
-                                modifier = Modifier.align(Alignment.Center)
-                            )
-                        }
                     }
 
                     // Popup / New Page / Redirect Confirmation Dialog (ALWAYS asks!)
@@ -1313,19 +1171,9 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
                     siteXrActiveState.value = active
                     if (active) {
                         hasXrBasePose = false
-                        siteVrLensOverlayState.value = true
                         enterImmersiveVrWindow()
-                        Toast.makeText(
-                            this@WebPlayerActivity,
-                            "Player VR do site ativo · Lentes ajustadas",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    } else {
-                        showSiteLensCalibration.value = false
-                        if (customFullscreenView.value == null) {
-                            siteVrLensOverlayState.value = false
-                            exitImmersiveVrWindow()
-                        }
+                    } else if (customFullscreenView.value == null) {
+                        exitImmersiveVrWindow()
                     }
                     syncXrSensorState()
                 }
@@ -1517,10 +1365,6 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
                 if (view == null) { callback?.onCustomViewHidden(); return }
                 customViewCallback = callback
                 customFullscreenView.value = view
-                val vrSite = AdBlockEngine.isDedicatedVrSite(holder.url.value) || siteXrSessionActive || siteXrConsumerActive
-                if (vrSite) {
-                    siteVrLensOverlayState.value = true
-                }
                 enterImmersiveVrWindow()
             }
 
@@ -1545,8 +1389,6 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
         customViewCallback = null
         customFullscreenView.value = null
         if (!siteXrActiveState.value) {
-            siteVrLensOverlayState.value = false
-            showSiteLensCalibration.value = false
             exitImmersiveVrWindow()
         }
     }
@@ -1557,61 +1399,10 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
         }
         siteXrSessionActive = false
         siteXrActiveState.value = false
-        showSiteLensCalibration.value = false
         if (customFullscreenView.value == null) {
-            siteVrLensOverlayState.value = false
             exitImmersiveVrWindow()
         }
         syncXrSensorState()
-    }
-
-    private fun currentSiteVrLensConfig(): SiteVrLensConfig = SiteVrLensConfig.fromSettings(
-        settings = settingsState.value,
-        physicalXdpi = resources.displayMetrics.xdpi,
-        centerBridgePercent = siteVrLensBridgePct.value,
-        sbsMode = true
-    )
-
-    private fun updateSiteLensSettingsLive(updated: PlayerVrzSettings) {
-        settingsState.value = updated
-        siteLensMaskView?.updateConfig(currentSiteVrLensConfig())
-        val app = application as PlayerVrzApp
-        lifecycleScope.launch { app.store.saveLensSettings(updated) }
-    }
-
-    private fun applyHeadsetPresetLive(profile: HeadsetProfile) {
-        val next = settingsState.value.copy(
-            headsetProfileId = profile.id,
-            lensSpacingMm = profile.lensSpacingMm,
-            lensScreenDistanceMm = profile.screenDistanceMm,
-            lensVerticalDistanceMm = profile.verticalDistanceMm,
-            lensVerticalAlign = profile.verticalAlign,
-            lensFovDeg = profile.fovDeg,
-            lensK1Milli = profile.k1Milli,
-            lensK2Milli = profile.k2Milli,
-            lensK3Milli = profile.k3Milli
-        )
-        settingsState.value = next
-        siteLensMaskView?.updateConfig(currentSiteVrLensConfig())
-        val app = application as PlayerVrzApp
-        lifecycleScope.launch { app.store.applyHeadsetPreset(profile) }
-    }
-
-    private fun resetSiteLensDefaults() {
-        siteVrLensBridgePct.value = SiteVrLensConfig.DEFAULT_BRIDGE_PERCENT
-        SiteVrLensConfig.saveBridgePercent(this, SiteVrLensConfig.DEFAULT_BRIDGE_PERCENT)
-        val next = settingsState.value.copy(
-            lensDistortionEnabled = true,
-            lensSpacingMm = 64,
-            eyeScalePercent = 100,
-            eyeWindowPercent = 100,
-            eyeShiftPercent = 0,
-            lensK1Milli = 340,
-            lensK2Milli = 550,
-            lensK3Milli = 0,
-            lensSoftEdge = false
-        )
-        updateSiteLensSettingsLive(next)
     }
 
     private fun enterImmersiveVrWindow() {

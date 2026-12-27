@@ -73,9 +73,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SwapVert
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewInAr
-import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -104,7 +102,6 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import io.playervrz.app.PlayerVrzApp
 import io.playervrz.app.data.BrowserStore
-import io.playervrz.app.data.HeadsetProfile
 import io.playervrz.app.data.PendingNavigation
 import io.playervrz.app.data.PlayerVrzSettings
 import io.playervrz.app.player.StreamDataSourceFactory
@@ -116,9 +113,7 @@ import io.playervrz.app.ui.theme.VrzSurface
 import io.playervrz.app.ui.theme.VrzSurface2
 import io.playervrz.app.ui.theme.VrzText
 import io.playervrz.app.ui.theme.VrzTextDim
-import io.playervrz.app.vr.SiteVrLensCalibrationPanel
 import io.playervrz.app.vr.SiteVrLensConfig
-import io.playervrz.app.vr.SiteVrLensMaskView
 import io.playervrz.app.vr.SiteVrLensRenderer
 import io.playervrz.app.vr.VrBrowserHud
 import io.playervrz.app.vr.VrFloatingKeyboard
@@ -263,12 +258,10 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     private val siteVrLensEnabledState = mutableStateOf(false)
     private val siteVrLensBridgePct = mutableStateOf(SiteVrLensConfig.DEFAULT_BRIDGE_PERCENT)
     private val siteVrLensSbsMode = mutableStateOf(true)
-    private val showSiteLensCalibration = mutableStateOf(false)
     private var enteredPassthroughFromXr = false
     private var passthroughContainer: FrameLayout? = null
     private var siteLensGlView: GLSurfaceView? = null
     private var siteLensRenderer: SiteVrLensRenderer? = null
-    private var siteLensMaskView: SiteVrLensMaskView? = null
     private var siteLensSurfaceTexture: SurfaceTexture? = null
     private var siteLensVirtualDisplay: VirtualDisplay? = null
     private var siteLensSurface: Surface? = null
@@ -281,7 +274,6 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     private var lastSiteLensV = 0.5f
     private var customVideoView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
-    private var lensesAutoEnabledByFullscreen = false
 
     // Fixed upper-view 3D "Centralizar" button (always reachable, even if turned backwards!)
     private val topBarBitmapA: Bitmap = Bitmap.createBitmap(VrTopRecenterButton.TEX_W, VrTopRecenterButton.TEX_H, Bitmap.Config.ARGB_8888)
@@ -490,107 +482,24 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                         modifier = Modifier.fillMaxSize()
                     )
 
-                    // Non-interactive OLED black rounded lens contour + center nose-bridge mask fallback
-                    AndroidView(
-                        factory = { ctx ->
-                            SiteVrLensMaskView(ctx).apply {
-                                updateConfig(currentSiteVrLensConfig())
-                                visibility = View.GONE
-                                siteLensMaskView = this
-                            }
-                        },
-                        update = { mask ->
-                            mask.updateConfig(currentSiteVrLensConfig())
-                            mask.visibility = if (passthroughActive && lensActive && !glLensReady) View.VISIBLE else View.GONE
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-
                     if (passthroughActive) {
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color.Black.copy(alpha = 0.56f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                            shape = RoundedCornerShape(18.dp),
+                            color = Color.Black.copy(alpha = 0.48f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
                             modifier = Modifier
                                 .align(Alignment.TopStart)
                                 .padding(10.dp)
                                 .clickable { exitSiteVrPassthrough(endSiteXr = true) }
                         ) {
-                            Row(
-                                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Voltar ao PlayerVRZ", tint = Color.White, modifier = Modifier.size(14.dp))
-                                Text("PlayerVRZ", color = Color.White.copy(alpha = 0.9f), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                            Box(Modifier.padding(8.dp)) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Voltar ao PlayerVRZ",
+                                    tint = Color.White.copy(alpha = 0.9f),
+                                    modifier = Modifier.size(16.dp)
+                                )
                             }
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (lensActive) accent.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.56f),
-                                border = BorderStroke(1.dp, if (lensActive) accent else Color.White.copy(alpha = 0.24f)),
-                                modifier = Modifier.clickable { setSiteVrLensEnabled(!lensActive) }
-                            ) {
-                                Row(
-                                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Visibility, contentDescription = "Lentes VR", tint = Color.White, modifier = Modifier.size(14.dp))
-                                    Text(if (lensActive) "Lentes ON" else "Lentes VR", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                                }
-                            }
-
-                            if (lensActive) {
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (showSiteLensCalibration.value) accent.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.56f),
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
-                                    modifier = Modifier.clickable { showSiteLensCalibration.value = !showSiteLensCalibration.value }
-                                ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.Tune, contentDescription = "Ajustar lentes", tint = Color.White, modifier = Modifier.size(14.dp))
-                                        Text("Ajustar", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                                    }
-                                }
-                            }
-                        }
-
-                        if (showSiteLensCalibration.value) {
-                            SiteVrLensCalibrationPanel(
-                                settings = settingsState.value,
-                                bridgePercent = siteVrLensBridgePct.value,
-                                sbsMode = siteVrLensSbsMode.value,
-                                showSbsToggle = true,
-                                onSelectPreset = { preset -> applyHeadsetPresetLive(preset) },
-                                onUpdateSettings = { updated -> updateSiteLensSettingsLive(updated) },
-                                onBridgeChange = { pct ->
-                                    siteVrLensBridgePct.value = pct
-                                    SiteVrLensConfig.saveBridgePercent(this@VrBrowserActivity, pct)
-                                    syncSiteVrLensConfig()
-                                },
-                                onSbsModeChange = { sbs ->
-                                    siteVrLensSbsMode.value = sbs
-                                    SiteVrLensConfig.saveSbsMode(this@VrBrowserActivity, sbs)
-                                    syncSiteVrLensConfig()
-                                    WebXrCompatBridge.pushStereoSplit(webView, sbs)
-                                },
-                                onReset = { resetSiteLensDefaults() },
-                                onClose = { showSiteLensCalibration.value = false },
-                                modifier = Modifier.align(Alignment.Center)
-                            )
                         }
                     }
 
@@ -1087,53 +996,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     )
 
     private fun syncSiteVrLensConfig() {
-        val cfg = currentSiteVrLensConfig()
-        siteLensRenderer?.config = cfg
-        siteLensMaskView?.updateConfig(cfg)
-    }
-
-    private fun updateSiteLensSettingsLive(updated: PlayerVrzSettings) {
-        settingsState.value = updated
-        syncSiteVrLensConfig()
-        val app = application as PlayerVrzApp
-        lifecycleScope.launch { app.store.saveLensSettings(updated) }
-    }
-
-    private fun applyHeadsetPresetLive(profile: HeadsetProfile) {
-        val next = settingsState.value.copy(
-            headsetProfileId = profile.id,
-            lensSpacingMm = profile.lensSpacingMm,
-            lensScreenDistanceMm = profile.screenDistanceMm,
-            lensVerticalDistanceMm = profile.verticalDistanceMm,
-            lensVerticalAlign = profile.verticalAlign,
-            lensFovDeg = profile.fovDeg,
-            lensK1Milli = profile.k1Milli,
-            lensK2Milli = profile.k2Milli,
-            lensK3Milli = profile.k3Milli
-        )
-        settingsState.value = next
-        syncSiteVrLensConfig()
-        val app = application as PlayerVrzApp
-        lifecycleScope.launch { app.store.applyHeadsetPreset(profile) }
-    }
-
-    private fun resetSiteLensDefaults() {
-        siteVrLensBridgePct.value = SiteVrLensConfig.DEFAULT_BRIDGE_PERCENT
-        siteVrLensSbsMode.value = true
-        SiteVrLensConfig.saveBridgePercent(this, SiteVrLensConfig.DEFAULT_BRIDGE_PERCENT)
-        SiteVrLensConfig.saveSbsMode(this, true)
-        val next = settingsState.value.copy(
-            lensDistortionEnabled = true,
-            lensSpacingMm = 64,
-            eyeScalePercent = 100,
-            eyeWindowPercent = 100,
-            eyeShiftPercent = 0,
-            lensK1Milli = 340,
-            lensK2Milli = 550,
-            lensK3Milli = 0,
-            lensSoftEdge = false
-        )
-        updateSiteLensSettingsLive(next)
+        siteLensRenderer?.config = currentSiteVrLensConfig()
     }
 
     private fun enterSiteVrPassthrough(notice: String? = null, fromXrSession: Boolean = false, enableLenses: Boolean = fromXrSession) {
@@ -1196,7 +1059,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             if (st != null) {
                 attachWebViewToSiteLensDisplay(st)
             } else {
-                // Mount fallback WebView + optical OLED mask immediately until GL SurfaceTexture is ready
+                // Mount clean fullscreen WebView until GL SurfaceTexture is ready (never apply a flat 2-hole cutout mask!)
                 useGlSiteLensState.value = false
                 (wv.parent as? FrameLayout)?.removeView(wv)
                 wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
@@ -1207,17 +1070,13 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                         FrameLayout.LayoutParams.MATCH_PARENT
                     )
                 )
-                siteLensMaskView?.updateConfig(currentSiteVrLensConfig())
-                siteLensMaskView?.visibility = View.VISIBLE
             }
             siteLensGlView?.visibility = if (useGlSiteLensState.value) View.VISIBLE else View.INVISIBLE
             siteLensGlView?.onResume()
         } else {
-            showSiteLensCalibration.value = false
             useGlSiteLensState.value = false
             siteLensGlView?.onPause()
             siteLensGlView?.visibility = View.GONE
-            siteLensMaskView?.visibility = View.GONE
             releaseSiteLensDisplay()
             (wv.parent as? FrameLayout)?.removeView(wv)
             wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
@@ -1256,7 +1115,6 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
 
         if (ok) {
             useGlSiteLensState.value = true
-            siteLensMaskView?.visibility = View.GONE
             siteLensGlView?.visibility = View.VISIBLE
             syncSiteVrLensConfig()
         } else {
@@ -1271,8 +1129,6 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                 )
             )
             siteLensGlView?.visibility = View.GONE
-            siteLensMaskView?.updateConfig(currentSiteVrLensConfig())
-            siteLensMaskView?.visibility = View.VISIBLE
         }
     }
 
@@ -1329,12 +1185,10 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             WebXrCompatBridge.exitSiteVr(wv)
         }
         hideCustomView()
-        showSiteLensCalibration.value = false
         siteVrLensEnabledState.value = false
         useGlSiteLensState.value = false
         siteLensGlView?.onPause()
         siteLensGlView?.visibility = View.GONE
-        siteLensMaskView?.visibility = View.GONE
         releaseSiteLensDisplay()
         siteVrPassthroughState.value = false
         enteredPassthroughFromXr = false
@@ -1357,8 +1211,8 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
 
     private fun activateSiteVrMode() {
         val wv = webView ?: return
-        // Give the site's own VR player direct full-screen priority with PlayerVRZ optical lenses!
-        enterSiteVrPassthrough("VR nativo do site ativo", fromXrSession = false, enableLenses = true)
+        // Give the site's own VR player clean fullscreen priority; GPU lenses activate only on genuine WebXR sessions.
+        enterSiteVrPassthrough(notice = null, fromXrSession = false, enableLenses = false)
         wv.postDelayed({
             wv.evaluateJavascript("(function(){ return window.__vrzActivateSiteVr ? window.__vrzActivateSiteVr() : 'NONE'; })()") { res ->
                 if (res == null || res.contains("NONE")) {
@@ -1941,12 +1795,8 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                     }
                     view?.evaluateJavascript(WebXrCompatBridge.buildInitScript(siteVrPassthroughState.value || !splitStereoState.value), null)
                     browserStore.recordVisitedHost(AdBlockEngine.extractHost(url), settingsState.value.privateSession)
-                    if (AdBlockEngine.isDedicatedVrSite(url)) {
-                        siteVrAvailableState.value = true
-                        enterSiteVrPassthrough("VR nativo do site ativo", fromXrSession = false)
-                    } else {
-                        renderActiveHud(force = true)
-                    }
+                    siteVrAvailableState.value = AdBlockEngine.isDedicatedVrSite(url)
+                    renderActiveHud(force = true)
                 }
             }
 
@@ -2085,15 +1935,6 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                 hideSystemBars()
                 customVideoView = view
                 customViewCallback = callback
-                val autoMaskForVrSite = siteVrPassthroughState.value &&
-                    !siteVrLensEnabledState.value &&
-                    (AdBlockEngine.isDedicatedVrSite(urlState.value) || siteXrConsumerActive || siteXrSessionActive)
-                if (autoMaskForVrSite) {
-                    lensesAutoEnabledByFullscreen = true
-                    useGlSiteLensState.value = false
-                    siteVrLensEnabledState.value = true
-                    syncSiteVrLensConfig()
-                }
                 val targetParent = when {
                     siteVrPassthroughState.value && siteVrLensEnabledState.value && useGlSiteLensState.value -> siteLensPresentation?.rootContainer ?: passthroughContainer
                     siteVrPassthroughState.value -> passthroughContainer
@@ -2132,12 +1973,6 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
         customVideoView = null
         customViewCallback?.onCustomViewHidden()
         customViewCallback = null
-        if (lensesAutoEnabledByFullscreen && !siteXrSessionActive) {
-            lensesAutoEnabledByFullscreen = false
-            siteVrLensEnabledState.value = false
-            showSiteLensCalibration.value = false
-            siteLensMaskView?.visibility = View.GONE
-        }
     }
 
     private fun navigate(raw: String) {
