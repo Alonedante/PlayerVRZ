@@ -241,6 +241,11 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     private var dialogGazeSinceMs = 0L
     private var dialogClickedThisHold = false
 
+    // WebXR / WebVR / DeviceOrientation compatibility state
+    @Volatile private var siteXrConsumerActive = false
+    @Volatile private var siteXrSessionActive = false
+    @Volatile private var lastXrRollDeg = 0f
+
     // Fixed upper-view 3D "Centralizar" button (always reachable, even if turned backwards!)
     private val topBarBitmapA: Bitmap = Bitmap.createBitmap(VrTopRecenterButton.TEX_W, VrTopRecenterButton.TEX_H, Bitmap.Config.ARGB_8888)
     private val topBarBitmapB: Bitmap = Bitmap.createBitmap(VrTopRecenterButton.TEX_W, VrTopRecenterButton.TEX_H, Bitmap.Config.ARGB_8888)
@@ -258,6 +263,17 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                 captureWebViewBitmap()
             }
             updateGazeFuse()
+            if (siteXrConsumerActive || siteXrSessionActive) {
+                val r = renderer
+                if (r != null) {
+                    WebXrCompatBridge.pushHeadPose(
+                        webView,
+                        yawDeg = r.getLookYawDeg(),
+                        pitchDeg = r.getLookPitchDeg(),
+                        rollDeg = lastXrRollDeg
+                    )
+                }
+            }
             mainHandler.postDelayed(this, if (useOesVirtualDisplay) 32L else 40L)
         }
     }
@@ -1018,6 +1034,9 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
         wv.dispatchTouchEvent(up)
         down.recycle()
         up.recycle()
+        if (siteXrSessionActive) {
+            WebXrCompatBridge.triggerSelect(wv)
+        }
     }
 
     private fun openVrKeyboard(initialText: String, urlMode: Boolean) {
@@ -1298,6 +1317,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             userAgentString = if (desktopModeState.value) DESKTOP_UA else null
             currentUserAgent = userAgentString ?: StreamDataSourceFactory.DEFAULT_MOBILE_UA
         }
+        WebXrCompatBridge.installDocumentStartScript(wv, defaultStereoSplit = !splitStereoState.value)
 
         wv.addJavascriptInterface(object {
             @JavascriptInterface
@@ -1337,6 +1357,24 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             }
 
             @JavascriptInterface
+            fun onSiteXrConsumerChanged(active: Boolean) {
+                siteXrConsumerActive = active
+            }
+
+            @JavascriptInterface
+            fun onSiteXrSessionState(active: Boolean, mode: String) {
+                siteXrSessionActive = active
+                runOnUiThread {
+                    if (active) {
+                        showNotice("Modo WebXR do site ativo")
+                    } else {
+                        showNotice("Modo WebXR do site encerrado")
+                    }
+                    renderActiveHud(force = true)
+                }
+            }
+
+            @JavascriptInterface
             fun onVideoFound(streamUrl: String, label: String) {
                 runOnUiThread {
                     if (!AdBlockEngine.isPreRollOrAdStream(streamUrl) &&
@@ -1372,9 +1410,12 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                     siteVrAvailableState.value = false
                     siteVrPromptedThisPage = false
                     sitePlayerExpanded = false
+                    siteXrConsumerActive = false
+                    siteXrSessionActive = false
                     if (hudMode == BrowserHudMode.VIDEO_CHOICE) {
                         hudMode = BrowserHudMode.DOCK
                     }
+                    view?.evaluateJavascript(WebXrCompatBridge.buildInitScript(!splitStereoState.value), null)
                     browserStore.recordVisitedHost(AdBlockEngine.extractHost(url), settingsState.value.privateSession)
                     renderActiveHud(force = true)
                 }
@@ -1389,6 +1430,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             }
 
             private fun injectShield(view: WebView?, url: String?) {
+                view?.evaluateJavascript(WebXrCompatBridge.buildInitScript(!splitStereoState.value), null)
                 val host = AdBlockEngine.extractHost(url)
                 val js = AdBlockEngine.buildInjectedScript(
                     level = settingsState.value.adBlockLevel,
@@ -1584,6 +1626,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             topRecenterEnabled = splitStereoState.value,
             topRecenterAlphaTarget = prev?.topRecenterAlphaTarget ?: 0.78f
         )
+        WebXrCompatBridge.pushStereoSplit(webView, !splitStereoState.value)
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
@@ -1596,10 +1639,12 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             else -> System.arraycopy(rotMatrix, 0, remappedMatrix, 0, 9)
         }
         SensorManager.getOrientation(remappedMatrix, orientationAngles)
+        val rollDeg = Math.toDegrees(orientationAngles[2].toDouble()).toFloat()
+        lastXrRollDeg = rollDeg
         renderer?.setHeadAngles(
             Math.toDegrees(orientationAngles[0].toDouble()).toFloat(),
             Math.toDegrees(orientationAngles[1].toDouble()).toFloat(),
-            Math.toDegrees(orientationAngles[2].toDouble()).toFloat()
+            rollDeg
         )
     }
 

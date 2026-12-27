@@ -1057,6 +1057,7 @@ class WebPlayerActivity : ComponentActivity() {
             if (desktopModeState.value) userAgentString = DESKTOP_UA
             holder.userAgent = userAgentString ?: StreamDataSourceFactory.DEFAULT_MOBILE_UA
         }
+        WebXrCompatBridge.installDocumentStartScript(wv, defaultStereoSplit = true)
 
         wv.setOnTouchListener { _, ev ->
             if (ev.action == MotionEvent.ACTION_DOWN || ev.action == MotionEvent.ACTION_UP) {
@@ -1105,6 +1106,22 @@ class WebPlayerActivity : ComponentActivity() {
             fun onVideoFound(streamUrl: String, label: String) {
                 runOnUiThread { addDetectedStream(holder, streamUrl, label) }
             }
+
+            @JavascriptInterface
+            fun onSiteXrConsumerChanged(active: Boolean) = Unit
+
+            @JavascriptInterface
+            fun onSiteXrSessionState(active: Boolean, mode: String) {
+                if (active) {
+                    runOnUiThread {
+                        Toast.makeText(
+                            this@WebPlayerActivity,
+                            "WebXR ativo · Toque em 'Ver página em VR' para head tracking",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
         }, "PlayerVrzBridge")
 
         wv.setDownloadListener { dlUrl, _, contentDisposition, mimeType, _ ->
@@ -1124,6 +1141,7 @@ class WebPlayerActivity : ComponentActivity() {
                     holder.redirectToastShown = false
                     holder.canGoBack.value = view?.canGoBack() == true
                     holder.canGoForward.value = view?.canGoForward() == true
+                    view?.evaluateJavascript(WebXrCompatBridge.buildInitScript(defaultStereoSplit = true), null)
                     browserStore.recordVisitedHost(AdBlockEngine.extractHost(url), settingsState.value.privateSession)
                 }
             }
@@ -1298,6 +1316,7 @@ class WebPlayerActivity : ComponentActivity() {
     }
 
     private fun injectShield(view: WebView?, url: String?) {
+        view?.evaluateJavascript(WebXrCompatBridge.buildInitScript(defaultStereoSplit = true), null)
         val host = AdBlockEngine.extractHost(url)
         val js = AdBlockEngine.buildInjectedScript(
             level = settingsState.value.adBlockLevel,
