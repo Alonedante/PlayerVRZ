@@ -370,60 +370,58 @@ object VrRoomGeometry {
         frontZ: Float
     ) {
         val hw = width * 0.5f
-        val floorY = -2.2f
+        val floorY = -2.35f
         val ceilY = floorY + height
 
         // Main floor
         b.quad(-hw, floorY, frontZ, hw, floorY, frontZ, hw, floorY, backZ, -hw, floorY, backZ, floorCol)
-        // Subtle aisle glowing strips
+        // Aisle guide strips elevated cleanly (+0.08m) so zero z-fighting even on 16-bit depth GPUs
         for (ax in listOf(-hw * 0.48f, hw * 0.48f)) {
-            b.quad(ax - 0.06f, floorY + 0.01f, frontZ + 0.6f, ax + 0.06f, floorY + 0.01f, frontZ + 0.6f, ax + 0.06f, floorY + 0.01f, backZ - 0.5f, ax - 0.06f, floorY + 0.01f, backZ - 0.5f, stripCol)
+            b.quad(
+                ax - 0.055f, floorY + 0.08f, frontZ + 1.5f,
+                ax + 0.055f, floorY + 0.08f, frontZ + 1.5f,
+                ax + 0.055f, floorY + 0.08f, backZ - 0.6f,
+                ax - 0.055f, floorY + 0.08f, backZ - 0.6f,
+                stripCol
+            )
         }
         // Ceiling
         b.quad(-hw, ceilY, backZ, hw, ceilY, backZ, hw, ceilY, frontZ, -hw, ceilY, frontZ, ceilCol)
-        // Front wall (behind screen)
+        // Front wall (safely behind the cinema screen)
         b.quad(-hw, floorY, frontZ, -hw, ceilY, frontZ, hw, ceilY, frontZ, hw, floorY, frontZ, wallB)
         // Back wall
         b.quad(hw, floorY, backZ, hw, ceilY, backZ, -hw, ceilY, backZ, -hw, floorY, backZ, wallB)
 
-        // Side walls with acoustic vertical ribs + glowing sconce bands
+        // Side walls with acoustic panels + cleanly offset sconce bands (+0.18m)
         val panels = 6
         val zStep = (backZ - frontZ) / panels
         for (i in 0 until panels) {
             val z0 = frontZ + i * zStep
             val z1 = z0 + zStep
             val col = if (i % 2 == 0) wallA else wallB
-            // Left wall
             b.quad(-hw, floorY, z1, -hw, ceilY, z1, -hw, ceilY, z0, -hw, floorY, z0, col)
-            // Right wall
             b.quad(hw, floorY, z0, hw, ceilY, z0, hw, ceilY, z1, hw, floorY, z1, col)
-            // Sconce accent light on walls
             val zm = (z0 + z1) * 0.5f
-            b.quad(-hw + 0.04f, floorY + 1.8f, zm + 0.07f, -hw + 0.04f, floorY + 3.0f, zm + 0.07f, -hw + 0.04f, floorY + 3.0f, zm - 0.07f, -hw + 0.04f, floorY + 1.8f, zm - 0.07f, stripCol)
-            b.quad(hw - 0.04f, floorY + 1.8f, zm - 0.07f, hw - 0.04f, floorY + 3.0f, zm - 0.07f, hw - 0.04f, floorY + 3.0f, zm + 0.07f, hw - 0.04f, floorY + 1.8f, zm + 0.07f, stripCol)
-            // Ceiling acoustic baffle
-            b.quad(-hw + 0.3f, ceilY - 0.08f, zm + 0.06f, hw - 0.3f, ceilY - 0.08f, zm + 0.06f, hw - 0.3f, ceilY - 0.08f, zm - 0.06f, -hw + 0.3f, ceilY - 0.08f, zm - 0.06f, wallA)
+            b.quad(-hw + 0.18f, floorY + 2.0f, zm + 0.06f, -hw + 0.18f, floorY + 3.2f, zm + 0.06f, -hw + 0.18f, floorY + 3.2f, zm - 0.06f, -hw + 0.18f, floorY + 2.0f, zm - 0.06f, stripCol)
+            b.quad(hw - 0.18f, floorY + 2.0f, zm - 0.06f, hw - 0.18f, floorY + 3.2f, zm - 0.06f, hw - 0.18f, floorY + 3.2f, zm + 0.06f, hw - 0.18f, floorY + 2.0f, zm + 0.06f, stripCol)
+            b.quad(-hw + 0.35f, ceilY - 0.22f, zm + 0.08f, hw - 0.35f, ceilY - 0.22f, zm + 0.08f, hw - 0.35f, ceilY - 0.22f, zm - 0.08f, -hw + 0.35f, ceilY - 0.22f, zm - 0.08f, wallA)
         }
 
-        // Optional theater velvet side curtains framing the screen
+        // Optional theater velvet side curtains well in front of back wall (+0.40m)
         if (curtainCol != null) {
-            b.quad(-hw, floorY, frontZ + 0.25f, -hw + 1.6f, floorY, frontZ + 0.25f, -hw + 1.6f, ceilY, frontZ + 0.25f, -hw, ceilY, frontZ + 0.25f, curtainCol)
-            b.quad(hw - 1.6f, floorY, frontZ + 0.25f, hw, floorY, frontZ + 0.25f, hw, ceilY, frontZ + 0.25f, hw - 1.6f, ceilY, frontZ + 0.25f, curtainCol)
-            // Top valance
-            b.quad(-hw, ceilY - 0.85f, frontZ + 0.3f, hw, ceilY - 0.85f, frontZ + 0.3f, hw, ceilY, frontZ + 0.3f, -hw, ceilY, frontZ + 0.3f, curtainCol)
+            b.quad(-hw + 0.12f, floorY + 0.36f, frontZ + 0.40f, -hw + 1.55f, floorY + 0.36f, frontZ + 0.40f, -hw + 1.55f, ceilY - 0.25f, frontZ + 0.40f, -hw + 0.12f, ceilY - 0.25f, frontZ + 0.40f, curtainCol)
+            b.quad(hw - 1.55f, floorY + 0.36f, frontZ + 0.40f, hw - 0.12f, floorY + 0.36f, frontZ + 0.40f, hw - 0.12f, ceilY - 0.25f, frontZ + 0.40f, hw - 1.55f, ceilY - 0.25f, frontZ + 0.40f, curtainCol)
+            b.quad(-hw + 0.12f, ceilY - 0.90f, frontZ + 0.44f, hw - 0.12f, ceilY - 0.90f, frontZ + 0.44f, hw - 0.12f, ceilY - 0.25f, frontZ + 0.44f, -hw + 0.12f, ceilY - 0.25f, frontZ + 0.44f, curtainCol)
         }
 
-        // Foreground stage ledge + stepped seat rows for spatial depth
-        b.quad(-hw, floorY + 0.28f, frontZ + 1.3f, hw, floorY + 0.28f, frontZ + 1.3f, hw, floorY + 0.28f, frontZ, -hw, floorY + 0.28f, frontZ, seatCol)
+        // Stage ledge & seat rows strictly separated from floor and aisles (zero coplanar intersections)
+        b.quad(-hw + 0.12f, floorY + 0.32f, frontZ + 1.25f, hw - 0.12f, floorY + 0.32f, frontZ + 1.25f, hw - 0.12f, floorY + 0.32f, frontZ + 0.15f, -hw + 0.12f, floorY + 0.32f, frontZ + 0.15f, seatCol)
         for (row in 0..2) {
-            val zSeat = -2.2f - row * 1.15f
-            val hSeat = floorY + 0.55f + (2 - row) * 0.04f
-            // Left seat bank
-            b.quad(-hw + 0.7f, floorY, zSeat, -hw * 0.58f, floorY, zSeat, -hw * 0.58f, hSeat, zSeat, -hw + 0.7f, hSeat, zSeat, seatCol)
-            // Right seat bank
-            b.quad(hw * 0.58f, floorY, zSeat, hw - 0.7f, floorY, zSeat, hw - 0.7f, hSeat, zSeat, hw * 0.58f, hSeat, zSeat, seatCol)
-            // Center row hint
-            b.quad(-hw * 0.38f, floorY, zSeat, hw * 0.38f, floorY, zSeat, hw * 0.38f, hSeat, zSeat, -hw * 0.38f, hSeat, zSeat, seatCol)
+            val zSeat = -2.4f - row * 1.15f
+            val hSeat = floorY + 0.56f + (2 - row) * 0.05f
+            b.quad(-hw + 0.75f, floorY + 0.05f, zSeat, -hw * 0.60f, floorY + 0.05f, zSeat, -hw * 0.60f, hSeat, zSeat, -hw + 0.75f, hSeat, zSeat, seatCol)
+            b.quad(hw * 0.60f, floorY + 0.05f, zSeat, hw - 0.75f, floorY + 0.05f, zSeat, hw - 0.75f, hSeat, zSeat, hw * 0.60f, hSeat, zSeat, seatCol)
+            b.quad(-hw * 0.36f, floorY + 0.05f, zSeat, hw * 0.36f, floorY + 0.05f, zSeat, hw * 0.36f, hSeat, zSeat, -hw * 0.36f, hSeat, zSeat, seatCol)
         }
     }
 

@@ -205,10 +205,11 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
             isMutedState.value = s.startMuted
 
             val remembered = if (s.rememberMediaVrFormat) app.store.lookupMediaFormat(s.formatMemoryJson, mediaUri) else null
+            val detected = detectFormatFromTitle("$mediaTitle $mediaUri")
             screenTypeState.value = ScreenType.entries.firstOrNull { it.key == extraScreen }
-                ?: remembered?.screenType ?: s.defaultScreenType
+                ?: remembered?.screenType ?: detected?.first ?: ScreenType.FLAT
             stereoTypeState.value = StereoType.entries.firstOrNull { it.key == extraStereo }
-                ?: remembered?.stereoType ?: s.defaultStereoType
+                ?: remembered?.stereoType ?: detected?.second ?: StereoType.MONO
             eyeSwapState.value = remembered?.eyeSwap ?: s.eyeSwap
 
             syncRendererConfig()
@@ -262,6 +263,7 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                         factory = { ctx ->
                             GLSurfaceView(ctx).apply {
                                 setEGLContextClientVersion(2)
+                                setEGLConfigChooser(8, 8, 8, 8, 24, 0)
                                 setRenderer(vrRenderer)
                                 renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
                                 setOnTouchListener { _, ev -> handleGlTouch(ev) }
@@ -528,6 +530,25 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
             videoAspect = videoAspectState.floatValue,
             browserMode = false
         )
+    }
+
+    private fun detectFormatFromTitle(text: String): Pair<ScreenType, StereoType>? {
+        val t = text.lowercase()
+        val stereo = when {
+            t.contains("hsbs") || t.contains("sbs") || t.contains("lr_") || t.contains("_lr") || t.contains("3d-sbs") -> StereoType.SBS
+            t.contains("htb") || t.contains("tab") || t.contains("_tb") || t.contains("ou_") || t.contains("over-under") -> StereoType.TB
+            else -> null
+        }
+        val screen = when {
+            t.contains("eac") -> ScreenType.EAC_360
+            t.contains("360") -> ScreenType.SPHERE_360
+            t.contains("220") -> ScreenType.DOME_220
+            t.contains("270") -> ScreenType.DOME_270
+            t.contains("vr180") || t.contains("180_") || t.contains("_180") || t.contains("180.") || t.contains("fisheye") -> ScreenType.DOME_180
+            else -> null
+        }
+        if (screen == null && stereo == null) return null
+        return (screen ?: ScreenType.FLAT) to (stereo ?: StereoType.MONO)
     }
 
     private fun handleGlTouch(ev: MotionEvent): Boolean {

@@ -15,26 +15,37 @@ object AdBlockEngine {
     private val adHosts = setOf(
         "doubleclick.net", "googlesyndication.com", "googleadservices.com", "googletagservices.com",
         "googletagmanager.com", "google-analytics.com", "adservice.google.com", "pagead2.googlesyndication.com",
-        "popads.net", "popcash.net", "popunder.net", "popmyads.com", "propellerads.com", "adsterra.com",
-        "onclickads.net", "onclickmax.com", "exoclick.com", "exosrv.com", "realsrv.com", "syndication.realsrv.com",
-        "juicyads.com", "trafficjunky.net", "trafficjunky.com", "trafficfactory.biz", "ero-advertising.com",
-        "adnxs.com", "advertising.com", "taboola.com", "outbrain.com", "revcontent.com", "mgid.com",
-        "criteo.com", "criteo.net", "pubmatic.com", "rubiconproject.com", "openx.net", "casalemedia.com",
-        "smartadserver.com", "amazon-adsystem.com", "moatads.com", "scorecardresearch.com", "quantserve.com",
-        "hotjar.com", "clarity.ms", "facebook.net", "connect.facebook.net", "ads-twitter.com",
-        "adcolony.com", "unityads.unity3d.com", "applovin.com", "vungle.com", "chartboost.com",
-        "hilltopads.com", "hilltopads.net", "clickadu.com", "admaven.com", "monetag.com", "alwingulla.com",
-        "acscdn.com", "doodstream.com", "highperformanceformat.com", "effectivegatecpm.com", "profitableratecpm.com",
-        "tsyndicate.com", "a-ads.com", "mellowads.com", "bidvertiser.com", "zedo.com", "chitika.com",
-        "infolinks.com", "statcounter.com", "mc.yandex.ru", "an.yandex.ru", "yandexadexchange.net",
-        "pushwoosh.com", "onesignal.com", "izooto.com", "pushcrew.com", "gravitec.net", "notix.io",
-        "shorte.st", "adf.ly", "ouo.io", "linkvertise.com"
+        "imasdk.googleapis.com", "popads.net", "popcash.net", "popunder.net", "popunder.ru", "popundertotal.com",
+        "popmyads.com", "propellerads.com", "adsterra.com", "clickunder.net", "onclickads.net", "onclickmax.com",
+        "exoclick.com", "exosrv.com", "realsrv.com", "syndication.realsrv.com", "juicyads.com", "trafficjunky.net",
+        "trafficjunky.com", "trafficfactory.biz", "ero-advertising.com", "adnxs.com", "advertising.com",
+        "taboola.com", "outbrain.com", "revcontent.com", "mgid.com", "criteo.com", "criteo.net", "pubmatic.com",
+        "rubiconproject.com", "openx.net", "casalemedia.com", "smartadserver.com", "amazon-adsystem.com",
+        "moatads.com", "scorecardresearch.com", "quantserve.com", "hotjar.com", "clarity.ms", "facebook.net",
+        "connect.facebook.net", "ads-twitter.com", "adcolony.com", "unityads.unity3d.com", "applovin.com",
+        "vungle.com", "chartboost.com", "hilltopads.com", "hilltopads.net", "clickadu.com", "admaven.com",
+        "monetag.com", "alwingulla.com", "acscdn.com", "doodstream.com", "highperformanceformat.com",
+        "effectivegatecpm.com", "profitableratecpm.com", "tsyndicate.com", "a-ads.com", "mellowads.com",
+        "bidvertiser.com", "zedo.com", "chitika.com", "infolinks.com", "statcounter.com", "mc.yandex.ru",
+        "an.yandex.ru", "yandexadexchange.net", "pushwoosh.com", "onesignal.com", "izooto.com", "pushcrew.com",
+        "gravitec.net", "notix.io", "reklamstore.com", "adskeeper.com", "bidswitch.net", "smartclip.net",
+        "spotxchange.com", "teads.tv", "video.unrulymedia.com", "aniview.com", "springserve.com", "lkqd.net",
+        "connatix.com", "jwpltx.com", "shorte.st", "adf.ly", "ouo.io", "linkvertise.com", "shrinkme.io",
+        "shrinkearn.com", "exe.io", "fc.lc", "clk.sh", "bc.vc", "za.gl", "cuty.io", "gplinks.co",
+        "droplink.co", "tnlink.in"
     )
 
     private val adPathHints = listOf(
-        "/popunder", "/popads", "/popup.js", "/adserver", "/pagead/", "/ads.js", "/adsbygoogle",
-        "/prebid", "/vast.xml", "/vpaid", "/ima3.js", "/banner_ad", "/banner/", "/doubleclick",
-        "/clicktrack", "/ad_frame", "/adiframe", "/sponsor_ad", "/sticky-ad", "/interstitial"
+        "/popunder", "/clickunder", "/popads", "/popup.js", "/pop.js", "/adserver", "/pagead/", "/ads.js",
+        "/adsbygoogle", "/prebid", "/vast.xml", "/vast/", "/vpaid", "/ima3.js", "/banner_ad", "/banner/",
+        "/doubleclick", "/clicktrack", "/ad_frame", "/adiframe", "/sponsor_ad", "/sponsor/", "/sticky-ad",
+        "/interstitial", "/preroll", "/pre-roll", "/midroll", "/bumper", "/promo/", "/advert",
+        "/advideo", "/ad_video", "/ad-video", "/adbreak", "/ad-break", "/redirect?ad="
+    )
+
+    private val preRollStreamRegex = Regex(
+        "(^|[/\\-_?&=.])(preroll|pre-roll|midroll|bumper|vast|vpaid|advideo|ad_video|ad-video|adbreak|advert|sponsor|doubleclick|googlesyndication|imasdk|exoclick|popads|popunder|adsterra|juicyads|trafficjunky|propellerads|clickadu)([/\\-_?&=.|$])",
+        RegexOption.IGNORE_CASE
     )
 
     private val streamExtensions = listOf(".m3u8", ".mpd", ".mp4", ".webm", ".mkv", ".mov", ".ts")
@@ -80,10 +91,15 @@ object AdBlockEngine {
         return false
     }
 
+    fun isPreRollOrAdStream(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        return preRollStreamRegex.containsMatchIn(url) || isLikelyAdUrl(url, level = AdBlockLevel.STRICT)
+    }
+
     fun isLikelyStreamUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
         val low = url.lowercase(Locale.US).substringBefore('?').substringBefore('#')
-        if (isLikelyAdUrl(url, level = AdBlockLevel.BALANCED)) return false
+        if (isPreRollOrAdStream(url)) return false
         return streamExtensions.any { low.endsWith(it) } ||
             url.contains("mime=video", ignoreCase = true) ||
             url.contains(".m3u8?", ignoreCase = true) ||
@@ -105,9 +121,9 @@ object AdBlockEngine {
     /**
      * Builds injected JS that:
      * 1) Kills invisible full-screen clickjacking overlays & transparent popunder traps.
-     * 2) Overrides window.open() so popups ask the user cleanly via JS bridge instead of hijacking!
-     * 3) Hides ad containers & sticky banners according to AdBlockLevel.
-     * 4) Detects HTML5 <video>/<source> elements for instant "Assistir em VR".
+     * 2) Overrides window.open() and synthetic hidden HTMLAnchorElement.click() popunders.
+     * 3) Hides ad slots, DuckDuckGo/YouTube promo banners, and "open in app" sticky bars.
+     * 4) Detects HTML5 <video>/<source> elements (filtering out pre-roll ads) for "Assistir em VR".
      * 5) Applies smart Darken Pages CSS when enabled.
      */
     fun buildInjectedScript(
@@ -127,7 +143,10 @@ object AdBlockEngine {
 
         return """
 (function() {
-  if (window.__vrzInit) return;
+  if (window.__vrzInit) {
+    if (window.__vrzScan) window.__vrzScan();
+    return;
+  }
   window.__vrzInit = true;
 
   var bridge = window.PlayerVrzBridge;
@@ -137,9 +156,25 @@ object AdBlockEngine {
   var darkOn = $darkJs === 1;
   var findOn = $findJs === 1;
 
-  // 1. Intercept window.open so popups & hidden redirects ALWAYS ask or get blocked
+  function isCrossHost(href) {
+    try {
+      var u = new URL(href, window.location.href);
+      var a = (u.hostname || '').toLowerCase().replace(/^www\./, '');
+      var b = (window.location.hostname || '').toLowerCase().replace(/^www\./, '');
+      if (!a || !b) return false;
+      return a !== b && !a.endsWith('.' + b) && !b.endsWith('.' + a);
+    } catch(e) {
+      return false;
+    }
+  }
+
+  function looksLikeAdUrl(href) {
+    var l = (href || '').toLowerCase();
+    return /preroll|pre-roll|midroll|bumper|vast|vpaid|popunder|clickunder|popads|adsterra|exoclick|juicyads|trafficjunky|doubleclick|googlesyndication|imasdk|propellerads|clickadu|advert/.test(l);
+  }
+
+  // 1. Intercept window.open & synthetic <a>.click() popunders
   if (blockOn) {
-    var origOpen = window.open;
     window.open = function(url, name, specs) {
       try {
         var target = url ? String(url) : '';
@@ -149,27 +184,78 @@ object AdBlockEngine {
       } catch(e) {}
       return null;
     };
+
+    if (window.HTMLAnchorElement && HTMLAnchorElement.prototype && HTMLAnchorElement.prototype.click) {
+      var origAnchorClick = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function() {
+        try {
+          var href = this.href || this.getAttribute('href') || '';
+          var blank = (this.getAttribute('target') || '').toLowerCase() === '_blank';
+          var detached = !this.isConnected;
+          var r = this.getBoundingClientRect ? this.getBoundingClientRect() : { width: 1, height: 1 };
+          var tiny = detached || (r.width <= 2 && r.height <= 2);
+          var isHttp = href.indexOf('http://') === 0 || href.indexOf('https://') === 0;
+          if (isHttp && (looksLikeAdUrl(href) || (blank && (tiny || isCrossHost(href))) || (strictOn && tiny && isCrossHost(href)))) {
+            if (bridge && bridge.onPopupRequest) {
+              bridge.onPopupRequest(href);
+            }
+            return;
+          }
+        } catch(e) {}
+        return origAnchorClick.apply(this, arguments);
+      };
+    }
   }
 
-  // 2. Inject cosmetic ad-slot & smart Darken CSS
+  // 2. Inject cosmetic ad-slot, promo-banner & smart Darken CSS
   var styleText = '';
   if (cssOn) {
-    styleText += 'ins.adsbygoogle, [id^="google_ads"], [class*="ad-banner"], [class*="ad-container"], [id*="popunder"], iframe[src*="doubleclick"], iframe[src*="googlesyndication"], iframe[src*="exoclick"], iframe[src*="juicyads"], iframe[src*="adsterra"], .adsbox, .ad-slot { display: none !important; visibility: hidden !important; pointer-events: none !important; } ';
+    styleText += 'ins.adsbygoogle, [id^="google_ads"], [class*="ad-banner"], [class*="ad-container"], [id*="popunder"], iframe[src*="doubleclick"], iframe[src*="googlesyndication"], iframe[src*="exoclick"], iframe[src*="juicyads"], iframe[src*="adsterra"], iframe[src*="propellerads"], .adsbox, .ad-slot, ytd-ad-slot-renderer, ytm-promoted-sparkles-web-renderer, ytm-companion-ad-renderer, .ytp-ad-overlay-container, .ytp-ad-module { display: none !important; visibility: hidden !important; pointer-events: none !important; } ';
   }
   if (strictOn) {
-    styleText += '[class*="sticky-ad"], [class*="floating-ad"], [id*="sticky-ad"], .banner-fixed, .interstitial-overlay, .overlay-ad { display: none !important; pointer-events: none !important; } ';
+    styleText += '[class*="sticky-ad"], [class*="floating-ad"], [id*="sticky-ad"], .banner-fixed, .interstitial-overlay, .overlay-ad, ytm-mealbar-promo-renderer, ytd-popup-container, ytd-enforcement-message-view-model, [data-testid*="promo"], .ddg-extension-hide, [class*="serp-promo"], [class*="ddg-promo"], [class*="app-promo"], [id*="promo-banner"], [class*="smart-banner"], [id*="smartbanner"], .open-in-app-banner, [class*="download-app-banner"] { display: none !important; visibility: hidden !important; pointer-events: none !important; } ';
   }
   if (darkOn) {
     styleText += 'html { filter: invert(0.92) hue-rotate(180deg) !important; background: #111 !important; } img, video, picture, canvas, svg { filter: invert(1) hue-rotate(180deg) !important; } ';
   }
-  if (styleText && document.head) {
+  if (styleText && (document.head || document.documentElement)) {
+    var oldSt = document.getElementById('__vrz_style');
+    if (oldSt && oldSt.parentNode) oldSt.parentNode.removeChild(oldSt);
     var st = document.createElement('style');
     st.id = '__vrz_style';
     st.textContent = styleText;
-    document.head.appendChild(st);
+    (document.head || document.documentElement).appendChild(st);
   }
 
-  // 3. Invisible clickjacking overlay & fake transparent layer killer!
+  // 3. Hide DuckDuckGo / generic browser-download promo strips safely
+  function hidePromoBanners() {
+    if (!strictOn) return;
+    var candidates = document.querySelectorAll('section, aside, div, a');
+    for (var i = 0; i < candidates.length; i++) {
+      var el = candidates[i];
+      if (!el || el.dataset.__vrzChecked === '1') continue;
+      if (el.querySelector && el.querySelector('video, input[type="search"], form')) continue;
+      var txt = (el.innerText || '').trim();
+      if (txt.length === 0 || txt.length > 140) continue;
+      var low = txt.toLowerCase();
+      var isBrowserPromo =
+        low.indexOf('experimenta o navegador duckduckgo') !== -1 ||
+        low.indexOf('try the duckduckgo browser') !== -1 ||
+        low.indexOf('baixe o navegador duckduckgo') !== -1 ||
+        low.indexOf('abrir no app do youtube') !== -1 ||
+        low.indexOf('open in the youtube app') !== -1;
+      if (isBrowserPromo) {
+        var r = el.getBoundingClientRect();
+        if (r.height > 20 && r.height < 180) {
+          el.style.setProperty('display', 'none', 'important');
+          el.style.setProperty('pointer-events', 'none', 'important');
+        }
+      }
+      el.dataset.__vrzChecked = '1';
+    }
+  }
+
+  // 4. Invisible clickjacking overlay & fake transparent layer killer!
   function killInvisibleOverlays() {
     if (!strictOn) return;
     var vw = window.innerWidth || document.documentElement.clientWidth || 360;
@@ -204,14 +290,15 @@ object AdBlockEngine {
     }
   }
 
-  // 4. Intercept target="_blank" links so user gets asked cleanly
+  // 5. Intercept target="_blank" & ad links so user gets asked cleanly
   if (blockOn) {
     document.addEventListener('click', function(ev) {
       var a = ev.target && ev.target.closest ? ev.target.closest('a') : null;
       if (!a) return;
       var href = a.href || '';
       var blank = (a.getAttribute('target') || '').toLowerCase() === '_blank';
-      if (blank && href && (href.indexOf('http://') === 0 || href.indexOf('https://') === 0)) {
+      var isHttp = href.indexOf('http://') === 0 || href.indexOf('https://') === 0;
+      if (isHttp && (blank || looksLikeAdUrl(href))) {
         if (bridge && bridge.onPopupRequest) {
           ev.preventDefault();
           ev.stopPropagation();
@@ -221,12 +308,13 @@ object AdBlockEngine {
     }, true);
   }
 
-  // 5. HTML5 video & stream URL detector
+  // 6. HTML5 video & stream URL detector (skips pre-roll ad URLs)
   var seenStreams = {};
   function reportStream(url, label) {
     if (!url || seenStreams[url]) return;
     if (url.indexOf('blob:') === 0) return;
     if (url.indexOf('http://') !== 0 && url.indexOf('https://') !== 0) return;
+    if (looksLikeAdUrl(url)) return;
     seenStreams[url] = true;
     if (bridge && bridge.onVideoFound) {
       bridge.onVideoFound(url, label || document.title || 'Vídeo');
@@ -249,18 +337,28 @@ object AdBlockEngine {
     if (og && og.content) reportStream(og.content, document.title);
   }
 
-  killInvisibleOverlays();
-  scanVideos();
-
-  var obs = new MutationObserver(function() {
+  function runAll() {
+    hidePromoBanners();
     killInvisibleOverlays();
     scanVideos();
+  }
+  window.__vrzScan = runAll;
+
+  runAll();
+
+  var timer = null;
+  var obs = new MutationObserver(function() {
+    if (timer) return;
+    timer = setTimeout(function() {
+      timer = null;
+      runAll();
+    }, 250);
   });
   if (document.documentElement) {
     obs.observe(document.documentElement, { childList: true, subtree: true });
   }
-  setTimeout(function() { killInvisibleOverlays(); scanVideos(); }, 1200);
-  setTimeout(function() { killInvisibleOverlays(); scanVideos(); }, 3200);
+  setTimeout(runAll, 900);
+  setTimeout(runAll, 2400);
 })();
 """.trimIndent()
     }

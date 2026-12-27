@@ -1,10 +1,12 @@
 package io.playervrz.app.vr
 
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.SurfaceTexture
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
+import android.opengl.GLUtils
 import android.opengl.Matrix
 import io.playervrz.app.data.AspectMode
 import io.playervrz.app.data.PlayerVrzSettings
@@ -78,9 +80,16 @@ class VrShaderRenderer(
     private var surfaceTexture: SurfaceTexture? = null
     private var oesTexId = 0
 
+    // Dedicated flicker-free GL_TEXTURE_2D for VR Browser Bitmap frames (zero SurfaceTexture tile drops!)
+    private var browserTexId = 0
+    private var browserTexInitialized = false
+    private val bitmapLock = Any()
+    private var pendingBrowserBitmap: Bitmap? = null
+
     // Programs
     private var roomProgram = 0
     private var screenProgram = 0
+    private var browserProgram = 0
     private var lensProgram = 0
     private var reticleProgram = 0
 
@@ -140,6 +149,8 @@ class VrShaderRenderer(
         reticleBuffer = buildReticleVertices()
 
         oesTexId = createOesTexture()
+        browserTexId = create2dTexture()
+        browserTexInitialized = false
         surfaceTexture = SurfaceTexture(oesTexId).apply {
             setOnFrameAvailableListener(this@VrShaderRenderer)
         }
@@ -147,6 +158,7 @@ class VrShaderRenderer(
 
         roomProgram = linkProgram(ROOM_VS, ROOM_FS)
         screenProgram = linkProgram(SCREEN_VS, SCREEN_FS)
+        browserProgram = linkProgram(SCREEN_VS, BROWSER_FS)
         lensProgram = linkProgram(LENS_VS, LENS_FS)
         reticleProgram = linkProgram(RETICLE_VS, RETICLE_FS)
 
@@ -221,6 +233,24 @@ class VrShaderRenderer(
             frameAvailable = false
         }
 
+        // Upload latest flicker-free VR Browser Bitmap if ready
+        if (cfg.browserMode) {
+            synchronized(bitmapLock) {
+                pendingBrowserBitmap?.let { bmp ->
+                    if (!bmp.isRecycled) {
+                        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, browserTexId)
+                        if (!browserTexInitialized) {
+                            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+                            browserTexInitialized = true
+                        } else {
+                            GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bmp)
+                        }
+                    }
+                    pendingBrowserBitmap = null
+                }
+            }
+        }
+
         if (screenDirty) {
             screenMesh = if (cfg.browserMode) {
                 VrRoomGeometry.buildCurvedPanel(
@@ -233,9 +263,15 @@ class VrShaderRenderer(
                     centerY = cfg.browserCenterY
                 )
             } else {
+                // Keep flat cinema screen safely inside room front wall (frontZ=-7.0m)
+                val safeDist = if (cfg.screenType == ScreenType.FLAT && s.environment != VrEnvironment.NONE) {
+                    (s.screenDistanceCm / 100f).coerceIn(2.2f, 5.6f)
+                } else {
+                    s.screenDistanceCm / 100f
+                }
                 VrRoomGeometry.buildScreenMesh(
                     type = cfg.screenType,
-                    distanceM = s.screenDistanceCm / 100f,
+                    distanceM = safeDist,
                     zoomPercent = s.screenZoomPercent,
                     curvatureDeg = s.screenCurvature,
                     customPanoDeg = s.customPanoDeg,
@@ -342,7 +378,8 @@ class VrShaderRenderer(
         drawReticle: Boolean
     ) {
         val s = cfg.settings
-        Matrix.perspectiveM(projMatrix, 0, fovDeg, viewportAspect, 0.1f, 60f)
+        // Near=0.5 / Far=45 gives 5x sharper depth precision eliminating flickering/z-fighting!
+        Matrix.perspectiveM(projMatrix, 0, fovDeg, viewportAspect, 0.5f, 45f)
 
         Matrix.setIdentityM(viewMatrix, 0)
         // Eye IPD offset in camera space
@@ -353,8 +390,8 @@ class VrShaderRenderer(
 
         Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
-        // 1. Procedural 3D Room (with Film Light glow bounce!)
-        val showRoom = cfg.browserMode || (cfg.screenType != ScreenType.SPHERE_360 && cfg.screenType != ScreenType.EAC_360 && cfg.screenType != ScreenType.DOME_270)
+        // 1. Procedural 3D Room ONLY for Flat/Curved cinema or VR Browser (NEVER occlude 180°/220°/270°/360°/EAC domes!)
+        val showRoom = cfg.browserMode || cfg.screenType == ScreenType.FLAT
         val room = roomMesh
         if (showRoom && room != null && s.environment != VrEnvironment.NONE) {
             val envGain = (s.envBrightness / 100f).coerceIn(0f, 2f) * if (s.roomDim) 0.85f else 1.15f
@@ -375,33 +412,41 @@ class VrShaderRenderer(
             GLES20.glDrawElements(GLES20.GL_TRIANGLES, room.indexCount, GLES20.GL_UNSIGNED_SHORT, room.indices)
             GLES20.glDisableVertexAttribArray(aPos)
             GLES20.glDisableVertexAttribArray(aCol)
+            // Always clear depth after the room so the video/browser screen renders cleanly in front with ZERO occlusion/z-fighting!
+            GLES20.glClear(GLES20.GL_DEPTH_BUFFER_BIT)
         }
 
         // 2. 3D Video / Live Browser Screen
         val mesh = screenMesh ?: return
-        GLES20.glUseProgram(screenProgram)
+        val prog = if (cfg.browserMode) browserProgram else screenProgram
+        GLES20.glUseProgram(prog)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(screenProgram, "uTex"), 0)
-        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(screenProgram, "uMvp"), 1, false, mvpMatrix, 0)
-        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(screenProgram, "uTexMat"), 1, false, texMatrix, 0)
-
-        val effectiveStereo = if (cfg.browserMode) StereoType.MONO else cfg.stereoType
-        val stereoCode = when (effectiveStereo) {
-            StereoType.MONO -> 0
-            StereoType.SBS -> 1
-            StereoType.TB -> 2
+        if (cfg.browserMode) {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, browserTexId)
+        } else {
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
         }
-        val activeEye = if (cfg.eyeSwap) 1 - eyeIndex else eyeIndex
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(screenProgram, "uStereoMode"), stereoCode)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(screenProgram, "uEye"), activeEye)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(screenProgram, "uHalfWidth"), if (cfg.aspectMode == AspectMode.HALF_WIDTH) 1 else 0)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(screenProgram, "uHalfHeight"), if (cfg.aspectMode == AspectMode.HALF_HEIGHT) 1 else 0)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(screenProgram, "uEac"), if (cfg.screenType == ScreenType.EAC_360 && !cfg.browserMode) 1 else 0)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(screenProgram, "uFisheye"), if (cfg.projection == ProjectionKind.FISHEYE && !cfg.browserMode) 1 else 0)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uTex"), 0)
+        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(prog, "uMvp"), 1, false, mvpMatrix, 0)
 
-        val aPos = GLES20.glGetAttribLocation(screenProgram, "aPos")
-        val aUv = GLES20.glGetAttribLocation(screenProgram, "aUv")
+        if (!cfg.browserMode) {
+            GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(prog, "uTexMat"), 1, false, texMatrix, 0)
+            val stereoCode = when (cfg.stereoType) {
+                StereoType.MONO -> 0
+                StereoType.SBS -> 1
+                StereoType.TB -> 2
+            }
+            val activeEye = if (cfg.eyeSwap) 1 - eyeIndex else eyeIndex
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uStereoMode"), stereoCode)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uEye"), activeEye)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uHalfWidth"), if (cfg.aspectMode == AspectMode.HALF_WIDTH) 1 else 0)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uHalfHeight"), if (cfg.aspectMode == AspectMode.HALF_HEIGHT) 1 else 0)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uEac"), if (cfg.screenType == ScreenType.EAC_360) 1 else 0)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uFisheye"), if (cfg.projection == ProjectionKind.FISHEYE) 1 else 0)
+        }
+
+        val aPos = GLES20.glGetAttribLocation(prog, "aPos")
+        val aUv = GLES20.glGetAttribLocation(prog, "aUv")
         mesh.positions.position(0)
         mesh.uvs?.position(0)
         GLES20.glEnableVertexAttribArray(aPos)
@@ -521,6 +566,23 @@ class VrShaderRenderer(
         return d
     }
 
+    fun submitBrowserFrame(bitmap: Bitmap) {
+        synchronized(bitmapLock) {
+            pendingBrowserBitmap = bitmap
+        }
+    }
+
+    private fun create2dTexture(): Int {
+        val ids = IntArray(1)
+        GLES20.glGenTextures(1, ids, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ids[0])
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        return ids[0]
+    }
+
     private fun createOesTexture(): Int {
         val ids = IntArray(1)
         GLES20.glGenTextures(1, ids, 0)
@@ -599,6 +661,16 @@ class VrShaderRenderer(
             void main() {
                 gl_Position = uMvp * vec4(aPos, 1.0);
                 vUv = aUv;
+            }
+        """
+
+        private const val BROWSER_FS = """
+            precision mediump float;
+            uniform sampler2D uTex;
+            varying vec2 vUv;
+            void main() {
+                // Flip V for Android Bitmap top-down coordinates
+                gl_FragColor = texture2D(uTex, vec2(vUv.x, 1.0 - vUv.y));
             }
         """
 

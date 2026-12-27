@@ -15,6 +15,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -935,18 +936,31 @@ class WebPlayerActivity : ComponentActivity() {
                 }
             }
 
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                injectShield(view, url ?: holder.url.value)
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 holder.progress.intValue = 100
                 holder.canGoBack.value = view?.canGoBack() == true
                 holder.canGoForward.value = view?.canGoForward() == true
-                val host = AdBlockEngine.extractHost(url)
-                val js = AdBlockEngine.buildInjectedScript(
-                    level = settingsState.value.adBlockLevel,
-                    sitePaused = browserStore.isHostAdBlockPaused(host),
-                    darkenPages = darkenModeState.value,
-                    findStreams = settingsState.value.browserFindWithoutPlay
-                )
-                view?.evaluateJavascript(js, null)
+                injectShield(view, url ?: holder.url.value)
+            }
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                val failedIdx = tabs.indexOf(holder)
+                if (failedIdx >= 0) {
+                    val lastUrl = holder.url.value.ifBlank { settingsState.value.browserHomepage.ifBlank { "https://duckduckgo.com" } }
+                    val replacement = WebView(this@WebPlayerActivity).apply {
+                        configureWebView(this, holder)
+                    }
+                    holder.webView = replacement
+                    if (failedIdx == activeTabIndex.intValue) {
+                        attachActiveWebView()
+                    }
+                    replacement.loadUrl(lastUrl)
+                }
+                return true
             }
 
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
@@ -1086,12 +1100,27 @@ class WebPlayerActivity : ComponentActivity() {
         customFullscreenView.value = null
     }
 
+    private fun injectShield(view: WebView?, url: String?) {
+        val host = AdBlockEngine.extractHost(url)
+        val js = AdBlockEngine.buildInjectedScript(
+            level = settingsState.value.adBlockLevel,
+            sitePaused = browserStore.isHostAdBlockPaused(host),
+            darkenPages = darkenModeState.value,
+            findStreams = settingsState.value.browserFindWithoutPlay
+        )
+        view?.evaluateJavascript(js, null)
+    }
+
     private fun recordBlocked(holder: BrowserTabHolder, url: String, reason: String) {
         if (holder.blockedRequests.size > 100) return
         holder.blockedRequests.add(0, BlockedRequest(url = url, host = AdBlockEngine.extractHost(url), reason = reason))
     }
 
     private fun addDetectedStream(holder: BrowserTabHolder, url: String, label: String) {
+        if (AdBlockEngine.isPreRollOrAdStream(url)) {
+            recordBlocked(holder, url, "Vídeo de anúncio (pre-roll) ignorado")
+            return
+        }
         if (holder.detectedStreams.any { it.url == url }) return
         val kind = AdBlockEngine.streamKind(url)
         holder.detectedStreams.add(0, DetectedStream(url = url, label = label.ifBlank { "Vídeo" }, kind = kind))

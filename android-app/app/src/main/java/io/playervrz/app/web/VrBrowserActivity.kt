@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -17,9 +18,11 @@ import android.os.Message
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.Surface
+import android.view.View
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -110,30 +113,34 @@ import kotlinx.coroutines.launch
 import java.net.URLEncoder
 
 /**
- * REAL Stereoscopic VR Web Browser ("Ver página em VR"):
- * - Renders a live Android WebView directly onto a curved 3D OpenGL ES screen inside a procedural cinema room
- * - Full two-pass Cardboard K1/K2/K3 optical lens distortion + chromatic aberration + head tracking
- * - Gaze raycast onto curved screen -> real pixel click injection + animated Gaze Fuse Dwell Click!
- * - Full AdBlockEngine protection (kills invisible overlays, blocks ad popups & asks before opening new pages!)
- * - In-VR floating toolbar: Back, Forward, Reload, Scroll Up/Down, Address Keyboard, Desktop/Mobile,
- *   Detected Video -> Open in VR Player, Lenses SBS vs 3D Fullscreen toggle, Continue in 2D!
+ * Flicker-Free Stereoscopic VR Web Browser:
+ * - Captures live WebView into double-buffered ARGB_8888 Bitmap -> GL_TEXTURE_2D (ZERO SurfaceTexture tile drops or dark-grey flashing!)
+ * - Proper 24-bit depth buffer + 3D curved cinema screen + Cardboard K1/K2/K3 distortion
+ * - Full AdBlockEngine protection (early onPageCommitVisible injection, WebViewTransport popup trap,
+ *   invisible clickjack overlay killer, redirect guard, pre-roll ad video filter!)
  */
 class VrBrowserActivity : ComponentActivity(), SensorEventListener {
 
     private val WEB_W = 1280
     private val WEB_H = 720
-    private val PANEL_DIST = 4.5f
-    private val PANEL_WIDTH = 6.4f
-    private val PANEL_CURVE = 28f
+    private val PANEL_DIST = 4.6f
+    private val PANEL_WIDTH = 6.5f
+    private val PANEL_CURVE = 24f
     private val PANEL_CENTER_Y = 0.08f
 
     private lateinit var browserStore: BrowserStore
     private var renderer: VrShaderRenderer? = null
     private var glSurfaceView: GLSurfaceView? = null
-    private var webSurface: Surface? = null
     private var webView: WebView? = null
     private var sensorManager: SensorManager? = null
     private var rotationSensor: Sensor? = null
+
+    // Double-buffered persistent bitmaps prevent flashing / partial-draw artifacts
+    private val frameA: Bitmap = Bitmap.createBitmap(WEB_W, WEB_H, Bitmap.Config.ARGB_8888)
+    private val frameB: Bitmap = Bitmap.createBitmap(WEB_W, WEB_H, Bitmap.Config.ARGB_8888)
+    private var canvasA: Canvas = Canvas(frameA)
+    private var canvasB: Canvas = Canvas(frameB)
+    private var useBufferA = true
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var running = false
@@ -160,7 +167,6 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     private var downTouchX = 0f
     private var downTouchY = 0f
 
-    // Gaze fuse tracking
     private var lastGazeU = -1f
     private var lastGazeV = -1f
     private var gazeStableSinceMs = 0L
@@ -169,9 +175,9 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     private val drawFrameLoop = object : Runnable {
         override fun run() {
             if (!running) return
-            drawWebViewToSurface()
+            captureWebViewBitmap()
             updateGazeFuse()
-            mainHandler.postDelayed(this, 33L) // ~30 FPS crisp UI capture
+            mainHandler.postDelayed(this, 40L) // stable ~25 FPS full-frame upload without GPU contention
         }
     }
 
@@ -187,21 +193,19 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
         rotationSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
             ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
 
-        val vrRenderer = VrShaderRenderer { surfaceTexture ->
-            surfaceTexture.setDefaultBufferSize(WEB_W, WEB_H)
-            val surf = Surface(surfaceTexture)
-            runOnUiThread {
-                webSurface?.release()
-                webSurface = surf
-            }
-        }
+        val vrRenderer = VrShaderRenderer { /* Video OES unused in browserMode; uses GL_TEXTURE_2D */ }
         renderer = vrRenderer
 
-        // Offscreen-sized live WebView attached cleanly so animations, video, & JS run natively
+        // Full-size measured WebView rendered cleanly in software layer for rock-solid capture
         val wv = WebView(this).apply {
+            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
             layoutParams = FrameLayout.LayoutParams(WEB_W, WEB_H)
+            measure(
+                View.MeasureSpec.makeMeasureSpec(WEB_W, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(WEB_H, View.MeasureSpec.EXACTLY)
+            )
             layout(0, 0, WEB_W, WEB_H)
-            setBackgroundColor(AndroidColor.BLACK)
+            setBackgroundColor(AndroidColor.rgb(15, 18, 24))
             configureWebView(this)
         }
         webView = wv
@@ -226,22 +230,23 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             PlayerVrzTheme(privateSession = s.privateSession) {
                 val accent = MaterialTheme.colorScheme.primary
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
-                    // Hidden host keeping WebView attached & ticking on Android compositor
+                    // Hidden full-size WebView container translated offscreen (NEVER clipped to 1.dp!)
                     AndroidView(
                         factory = { ctx ->
                             FrameLayout(ctx).apply {
-                                alpha = 0.01f
+                                translationX = -8000f
                                 addView(wv, FrameLayout.LayoutParams(WEB_W, WEB_H))
                             }
                         },
-                        modifier = Modifier.size(1.dp)
+                        modifier = Modifier.size(width = 1280.dp, height = 720.dp)
                     )
 
-                    // Primary VR OpenGL ES Surface
+                    // Primary OpenGL ES VR Surface with 24-bit depth buffer
                     AndroidView(
                         factory = { ctx ->
                             GLSurfaceView(ctx).apply {
                                 setEGLContextClientVersion(2)
+                                setEGLConfigChooser(8, 8, 8, 8, 24, 0)
                                 setRenderer(vrRenderer)
                                 renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
                                 setOnTouchListener { _, ev -> handleGlTouch(ev) }
@@ -261,7 +266,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                         )
                     }
 
-                    // Toggleable compact VR Browser Floating Control Bar
+                    // Compact VR Browser Toolbar
                     AnimatedVisibility(
                         visible = hudVisible.value,
                         enter = fadeIn(),
@@ -274,10 +279,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                             border = BorderStroke(1.dp, VrzOutline)
                         ) {
                             Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(titleState.value, color = VrzText, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(150.dp))
                                     Icon(Icons.Rounded.Shield, contentDescription = null, tint = if (blocked > 0) VrzGreen else accent, modifier = Modifier.size(14.dp))
                                     Text("$blocked", color = VrzGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -348,7 +350,6 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                         }
                     }
 
-                    // Show compact floating button when toolbar hidden
                     if (!hudVisible.value) {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
@@ -366,7 +367,6 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                         }
                     }
 
-                    // VR Address / Search Dialog
                     if (showAddressDialog.value) {
                         AlertDialog(
                             onDismissRequest = { showAddressDialog.value = false },
@@ -398,7 +398,6 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                         )
                     }
 
-                    // Popup / Redirect Confirmation inside VR Browser!
                     pendingNavState.value?.let { req ->
                         AlertDialog(
                             onDismissRequest = { pendingNavState.value = null },
@@ -422,35 +421,18 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
         }
     }
 
-    private fun drawWebViewToSurface() {
+    private fun captureWebViewBitmap() {
         val wv = webView ?: return
-        val surf = webSurface ?: return
-        if (!surf.isValid) return
-        try {
-            val canvas = surf.lockHardwareCanvas()
-            try {
-                canvas.drawColor(AndroidColor.rgb(15, 18, 24))
-                canvas.save()
-                canvas.translate(-wv.scrollX.toFloat(), -wv.scrollY.toFloat())
-                wv.draw(canvas)
-                canvas.restore()
-            } finally {
-                surf.unlockCanvasAndPost(canvas)
-            }
-        } catch (_: Throwable) {
-            // Safe software canvas fallback on exotic GPU drivers
-            runCatching {
-                val canvas = surf.lockCanvas(null)
-                try {
-                    canvas.drawColor(AndroidColor.rgb(15, 18, 24))
-                    canvas.save()
-                    canvas.translate(-wv.scrollX.toFloat(), -wv.scrollY.toFloat())
-                    wv.draw(canvas)
-                    canvas.restore()
-                } finally {
-                    surf.unlockCanvasAndPost(canvas)
-                }
-            }
+        val bmp = if (useBufferA) frameA else frameB
+        val cvs = if (useBufferA) canvasA else canvasB
+        runCatching {
+            cvs.drawColor(AndroidColor.rgb(15, 18, 24))
+            cvs.save()
+            cvs.translate(-wv.scrollX.toFloat(), -wv.scrollY.toFloat())
+            wv.draw(cvs)
+            cvs.restore()
+            renderer?.submitBrowserFrame(bmp)
+            useBufferA = !useBufferA
         }
     }
 
@@ -532,7 +514,6 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             MotionEvent.ACTION_UP -> {
                 val moved = kotlin.math.hypot((ev.x - downTouchX).toDouble(), (ev.y - downTouchY).toDouble())
                 if (moved < 18.0) {
-                    // Tap clicks where the user is looking on the virtual screen, or toggles toolbar!
                     renderer?.getLookDirection(lookVec)
                     val hit = VrRoomGeometry.raycastCurvedPanel(
                         lookVec[0], lookVec[1], lookVec[2],
@@ -586,8 +567,14 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             @JavascriptInterface
             fun onVideoFound(streamUrl: String, label: String) {
                 runOnUiThread {
-                    detectedVideoUrlState.value = streamUrl
-                    if (label.isNotBlank()) titleState.value = label
+                    if (!AdBlockEngine.isPreRollOrAdStream(streamUrl) &&
+                        !AdBlockEngine.isLikelyAdUrl(streamUrl, urlState.value, settingsState.value.adBlockLevel)
+                    ) {
+                        detectedVideoUrlState.value = streamUrl
+                        if (label.isNotBlank()) titleState.value = label
+                    } else {
+                        blockedCountState.intValue += 1
+                    }
                 }
             }
         }, "PlayerVrzBridge")
@@ -602,7 +589,15 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                 }
             }
 
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                injectShield(view, url)
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
+                injectShield(view, url)
+            }
+
+            private fun injectShield(view: WebView?, url: String?) {
                 val host = AdBlockEngine.extractHost(url)
                 val js = AdBlockEngine.buildInjectedScript(
                     level = settingsState.value.adBlockLevel,
@@ -631,12 +626,37 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                 val scheme = uri.scheme?.lowercase().orEmpty()
                 if (scheme != "http" && scheme != "https") return true
                 val targetUrl = uri.toString()
-                if (AdBlockEngine.isLikelyAdUrl(targetUrl, urlState.value, settingsState.value.adBlockLevel)) {
+                val pageHost = AdBlockEngine.extractHost(urlState.value)
+                if (!browserStore.isHostAdBlockPaused(pageHost) &&
+                    AdBlockEngine.isLikelyAdUrl(targetUrl, urlState.value, settingsState.value.adBlockLevel)
+                ) {
                     blockedCountState.intValue += 1
                     Toast.makeText(this@VrBrowserActivity, "Redirecionamento de anúncio bloqueado", Toast.LENGTH_SHORT).show()
                     return true
                 }
                 return false
+            }
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                val parent = view?.parent as? FrameLayout
+                parent?.removeView(view)
+                view?.destroy()
+                val lastUrl = urlState.value.ifBlank { settingsState.value.browserHomepage.ifBlank { "https://duckduckgo.com" } }
+                val replacement = WebView(this@VrBrowserActivity).apply {
+                    setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                    layoutParams = FrameLayout.LayoutParams(WEB_W, WEB_H)
+                    measure(
+                        View.MeasureSpec.makeMeasureSpec(WEB_W, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(WEB_H, View.MeasureSpec.EXACTLY)
+                    )
+                    layout(0, 0, WEB_W, WEB_H)
+                    setBackgroundColor(AndroidColor.rgb(15, 18, 24))
+                    configureWebView(this)
+                }
+                webView = replacement
+                parent?.addView(replacement, FrameLayout.LayoutParams(WEB_W, WEB_H))
+                replacement.loadUrl(lastUrl)
+                return true
             }
         }
 
@@ -653,8 +673,29 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                     } else {
                         pendingNavState.value = PendingNavigation(extra, "Abrir popup / nova página?", false, true)
                     }
+                    return false
                 }
-                return false
+                // Trap anonymous JS popunders cleanly
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                val trap = WebView(this@VrBrowserActivity).apply {
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(v: WebView?, r: WebResourceRequest?): Boolean {
+                            val popupUrl = r?.url?.toString().orEmpty()
+                            v?.destroy()
+                            if (popupUrl.startsWith("http")) {
+                                if (AdBlockEngine.isLikelyAdUrl(popupUrl, urlState.value, settingsState.value.adBlockLevel)) {
+                                    blockedCountState.intValue += 1
+                                } else {
+                                    pendingNavState.value = PendingNavigation(popupUrl, "A página tentou abrir outra janela.", false, true)
+                                }
+                            }
+                            return true
+                        }
+                    }
+                }
+                transport.webView = trap
+                resultMsg.sendToTarget()
+                return true
             }
         }
     }
@@ -721,10 +762,10 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     override fun onDestroy() {
         running = false
         mainHandler.removeCallbacks(drawFrameLoop)
-        webSurface?.release()
-        webSurface = null
         webView?.destroy()
         webView = null
+        if (!frameA.isRecycled) frameA.recycle()
+        if (!frameB.isRecycled) frameB.recycle()
         super.onDestroy()
     }
 
