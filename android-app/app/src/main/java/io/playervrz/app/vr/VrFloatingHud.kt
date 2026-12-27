@@ -3,22 +3,24 @@ package io.playervrz.app.vr
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PorterDuff
 import android.graphics.RectF
-import android.graphics.Shader
 import android.graphics.Typeface
 import io.playervrz.app.data.formatDurationMs
 
 /**
- * Interactive 3D Curved Floating VR Control Deck drawn directly onto an OpenGL texture.
- * Because it renders INSIDE the same 3D scene and Cardboard lens distortion shader as the video,
- * both eyes fuse it perfectly with zero double vision or mismatched depth.
+ * Compact pure-black 3D curved floating VR icon pill rendered INSIDE the OpenGL stereo scene.
+ * Designed for crisp zero-clutter ergonomics inside rounded VR lenses:
+ *   Row 1: [✕]  [━━━━━━━ seekbar ━━━━━━━]  0:00
+ *   Row 2: [🔊]  [↺10]  [❚❚/▶]  [↻10]  [1x]
+ *   Row 3: [🔒]  [⌖]  [180°]  [SBS]  [◐]  [↕]
  */
 object VrFloatingHud {
 
-    const val TEX_W = 1024
-    const val TEX_H = 340
+    const val TEX_W = 860
+    const val TEX_H = 264
 
     enum class Action(val tooltip: String) {
         SEEK_BACK_30("Voltar -30s"),
@@ -28,11 +30,11 @@ object VrFloatingHud {
         SEEK_FWD_30("Avançar +30s"),
         SPEED("Velocidade"),
         MUTE("Áudio / Mudo"),
-        BG_COLOR("Cor / Efeito de fundo"),
+        BG_COLOR("Cor de fundo"),
         ROOM("Sala / OLED"),
         SCREEN_MODE("Formato da tela"),
         STEREO_MODE("Modo 2D / 3D"),
-        INVERT_PITCH("Câmera vertical: Normal / Invertida"),
+        INVERT_PITCH("Câmera vertical"),
         RECENTER("Centralizar visão"),
         PIN_MENU("Fixar / Auto-ocultar"),
         EXIT("Sair do VR")
@@ -54,8 +56,8 @@ object VrFloatingHud {
         val speed: Float = 1.0f,
         val bgLabel: String = "Preto OLED",
         val roomLabel: String = "OLED",
-        val screenLabel: String = "Plana",
-        val stereoLabel: String = "2D",
+        val screenLabel: String = "180°",
+        val stereoLabel: String = "SBS",
         val invertVerticalLook: Boolean = false,
         val menuPinned: Boolean = false,
         val hoveredKey: String = "",
@@ -66,65 +68,52 @@ object VrFloatingHud {
 
     private data class ButtonRect(
         val action: Action,
-        val rect: RectF,
-        val isPrimary: Boolean = false
+        val rect: RectF
     )
 
-    private val seekRect = RectF(112f, 88f, TEX_W - 112f, 128f)
-    private val row1Buttons: List<ButtonRect>
+    private val deckRect = RectF(18f, 44f, TEX_W - 18f, TEX_H - 12f)
+    private val exitBtn = ButtonRect(Action.EXIT, RectF(40f, 60f, 102f, 114f))
+    private val seekRect = RectF(122f, 64f, TEX_W - 138f, 110f)
     private val row2Buttons: List<ButtonRect>
+    private val row3Buttons: List<ButtonRect>
 
     init {
-        val r1 = ArrayList<ButtonRect>(6)
-        val r1Y0 = 148f
-        val r1Y1 = 224f
-        val r1Widths = floatArrayOf(110f, 110f, 146f, 110f, 110f, 120f)
-        val r1Actions = listOf(
-            Action.SEEK_BACK_30,
+        val r2 = ArrayList<ButtonRect>(5)
+        val r2Actions = listOf(
+            Action.MUTE,
             Action.SEEK_BACK_10,
             Action.PLAY_PAUSE,
             Action.SEEK_FWD_10,
-            Action.SEEK_FWD_30,
             Action.SPEED
         )
-        val r1Gap = 16f
-        val r1Total = r1Widths.sum() + r1Gap * (r1Widths.size - 1)
-        var x = (TEX_W - r1Total) * 0.5f
-        for (i in r1Actions.indices) {
-            r1.add(
-                ButtonRect(
-                    action = r1Actions[i],
-                    rect = RectF(x, r1Y0, x + r1Widths[i], r1Y1),
-                    isPrimary = r1Actions[i] == Action.PLAY_PAUSE
-                )
-            )
-            x += r1Widths[i] + r1Gap
-        }
-        row1Buttons = r1
-
-        val r2 = ArrayList<ButtonRect>(9)
-        val r2Y0 = 244f
-        val r2Y1 = 308f
-        val r2Actions = listOf(
-            Action.MUTE,
-            Action.BG_COLOR,
-            Action.ROOM,
-            Action.SCREEN_MODE,
-            Action.STEREO_MODE,
-            Action.INVERT_PITCH,
-            Action.RECENTER,
-            Action.PIN_MENU,
-            Action.EXIT
-        )
-        val r2Widths = floatArrayOf(84f, 108f, 94f, 88f, 72f, 94f, 94f, 94f, 76f)
-        val r2Gap = 9f
+        val r2Widths = floatArrayOf(110f, 118f, 134f, 118f, 110f)
+        val r2Gap = 24f
         val r2Total = r2Widths.sum() + r2Gap * (r2Widths.size - 1)
         var x2 = (TEX_W - r2Total) * 0.5f
         for (i in r2Actions.indices) {
-            r2.add(ButtonRect(action = r2Actions[i], rect = RectF(x2, r2Y0, x2 + r2Widths[i], r2Y1)))
+            r2.add(ButtonRect(r2Actions[i], RectF(x2, 120f, x2 + r2Widths[i], 180f)))
             x2 += r2Widths[i] + r2Gap
         }
         row2Buttons = r2
+
+        val r3 = ArrayList<ButtonRect>(6)
+        val r3Actions = listOf(
+            Action.PIN_MENU,
+            Action.RECENTER,
+            Action.SCREEN_MODE,
+            Action.STEREO_MODE,
+            Action.BG_COLOR,
+            Action.INVERT_PITCH
+        )
+        val r3W = 104f
+        val r3Gap = 18f
+        val r3Total = r3W * r3Actions.size + r3Gap * (r3Actions.size - 1)
+        var x3 = (TEX_W - r3Total) * 0.5f
+        for (a in r3Actions) {
+            r3.add(ButtonRect(a, RectF(x3, 188f, x3 + r3W, 240f)))
+            x3 += r3W + r3Gap
+        }
+        row3Buttons = r3
     }
 
     fun hitTest(u: Float, v: Float): HitResult? {
@@ -132,17 +121,19 @@ object VrFloatingHud {
         val px = u * TEX_W
         val py = v * TEX_H
 
-        // Seek bar (slightly generous vertical padding for effortless gaze scrubbing)
+        if (exitBtn.rect.contains(px, py)) {
+            return HitResult(action = exitBtn.action, tooltip = exitBtn.action.tooltip, key = exitBtn.action.name)
+        }
         if (px in (seekRect.left - 8f)..(seekRect.right + 8f) && py in (seekRect.top - 10f)..(seekRect.bottom + 10f)) {
             val frac = ((px - seekRect.left) / seekRect.width()).coerceIn(0f, 1f)
-            return HitResult(seekFraction = frac, tooltip = "Ir para ${(frac * 100).toInt()}%", key = "SEEK")
+            return HitResult(seekFraction = frac, tooltip = "${(frac * 100).toInt()}%", key = "SEEK")
         }
-        for (b in row1Buttons) {
+        for (b in row2Buttons) {
             if (b.rect.contains(px, py)) {
                 return HitResult(action = b.action, tooltip = b.action.tooltip, key = b.action.name)
             }
         }
-        for (b in row2Buttons) {
+        for (b in row3Buttons) {
             if (b.rect.contains(px, py)) {
                 return HitResult(action = b.action, tooltip = b.action.tooltip, key = b.action.name)
             }
@@ -152,153 +143,265 @@ object VrFloatingHud {
 
     fun draw(bitmap: Bitmap, state: State) {
         val canvas = Canvas(bitmap)
-        canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+        canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
 
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 2.5f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
         }
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            color = Color.WHITE
         }
 
-        // Top floating tooltip pill when gaze hovers a button (mirrors reference blue tooltip)
+        // Subtle floating status pill above deck ONLY when hovering a control, buffering, or showing an error
         if (state.hoveredTooltip.isNotBlank() || state.buffering || state.errorMessage != null) {
             val pillText = when {
-                state.errorMessage != null -> state.errorMessage.take(64)
-                state.buffering -> "Carregando vídeo..."
+                state.errorMessage != null -> state.errorMessage.take(54)
+                state.buffering -> "Carregando..."
                 else -> state.hoveredTooltip
             }
-            textPaint.textSize = 22f
-            val tw = textPaint.measureText(pillText)
-            val pw = (tw + 44f).coerceIn(180f, TEX_W - 80f)
-            val pillRect = RectF((TEX_W - pw) * 0.5f, 8f, (TEX_W + pw) * 0.5f, 52f)
-            bgPaint.color = when {
-                state.errorMessage != null -> Color.argb(235, 130, 32, 38)
-                state.buffering -> Color.argb(225, 22, 28, 42)
-                else -> Color.argb(235, 37, 99, 235)
+            text.textSize = 18f
+            val tw = text.measureText(pillText)
+            val pw = (tw + 38f).coerceIn(130f, TEX_W - 60f)
+            val pill = RectF((TEX_W - pw) * 0.5f, 4f, (TEX_W + pw) * 0.5f, 36f)
+            fill.color = when {
+                state.errorMessage != null -> Color.argb(238, 153, 27, 27)
+                state.buffering -> Color.argb(230, 12, 14, 20)
+                else -> Color.argb(236, 18, 22, 32)
             }
-            bgPaint.shader = null
-            canvas.drawRoundRect(pillRect, 22f, 22f, bgPaint)
-            textPaint.color = Color.WHITE
-            canvas.drawText(pillText, TEX_W * 0.5f, pillRect.centerY() + 8f, textPaint)
+            canvas.drawRoundRect(pill, 16f, 16f, fill)
+            stroke.color = Color.argb(95, 148, 163, 184)
+            stroke.strokeWidth = 1.6f
+            canvas.drawRoundRect(pill, 16f, 16f, stroke)
+            text.color = Color.WHITE
+            canvas.drawText(pillText, TEX_W * 0.5f, pill.centerY() + 6f, text)
         }
 
-        // Main dark translucent rounded deck container
-        val deckRect = RectF(28f, 64f, TEX_W - 28f, TEX_H - 12f)
-        bgPaint.shader = LinearGradient(
-            0f, deckRect.top, 0f, deckRect.bottom,
-            Color.argb(232, 16, 20, 30),
-            Color.argb(242, 8, 10, 16),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawRoundRect(deckRect, 34f, 34f, bgPaint)
-        bgPaint.shader = null
-        strokePaint.color = Color.argb(90, 148, 163, 184)
-        canvas.drawRoundRect(deckRect, 34f, 34f, strokePaint)
+        // Sleek pure-black rounded OLED deck (matches reference compact black menu)
+        fill.color = Color.argb(244, 6, 7, 10)
+        canvas.drawRoundRect(deckRect, 36f, 36f, fill)
+        stroke.color = Color.argb(100, 148, 163, 184)
+        stroke.strokeWidth = 2f
+        canvas.drawRoundRect(deckRect, 36f, 36f, stroke)
 
-        // Timestamps & Seek bar
+        // Row 1 Left: [✕] exit button
+        val exitHovered = state.hoveredKey == Action.EXIT.name
+        if (exitHovered) {
+            fill.color = Color.argb(220, 220, 38, 38)
+            canvas.drawRoundRect(exitBtn.rect, 22f, 22f, fill)
+        }
+        drawCloseIcon(canvas, exitBtn.rect.centerX(), exitBtn.rect.centerY(), 11f, stroke, Color.WHITE)
+
+        // Row 1 Center: slim OLED seekbar
         val dur = state.durationMs.coerceAtLeast(1L)
         val frac = (state.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-        textPaint.textSize = 19f
-        textPaint.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-        textPaint.color = Color.argb(230, 226, 232, 240)
-        canvas.drawText(formatDurationMs(state.positionMs), 70f, seekRect.centerY() + 7f, textPaint)
-        textPaint.color = Color.argb(180, 148, 163, 184)
-        canvas.drawText(formatDurationMs(dur), TEX_W - 70f, seekRect.centerY() + 7f, textPaint)
-
         val trackY = seekRect.centerY()
-        val trackRect = RectF(seekRect.left, trackY - 5f, seekRect.right, trackY + 5f)
-        bgPaint.color = Color.argb(140, 71, 85, 105)
-        canvas.drawRoundRect(trackRect, 5f, 5f, bgPaint)
-
+        val trackHalf = 3.5f
+        fill.color = Color.argb(120, 148, 163, 184)
+        canvas.drawRoundRect(RectF(seekRect.left, trackY - trackHalf, seekRect.right, trackY + trackHalf), trackHalf, trackHalf, fill)
         val fillX = seekRect.left + seekRect.width() * frac
-        val fillRect = RectF(seekRect.left, trackY - 5f, fillX, trackY + 5f)
-        bgPaint.color = if (state.hoveredKey == "SEEK") Color.rgb(96, 165, 250) else Color.rgb(59, 130, 246)
-        canvas.drawRoundRect(fillRect, 5f, 5f, bgPaint)
+        fill.color = if (state.hoveredKey == "SEEK") Color.rgb(96, 165, 250) else Color.WHITE
+        canvas.drawRoundRect(RectF(seekRect.left, trackY - trackHalf, fillX, trackY + trackHalf), trackHalf, trackHalf, fill)
+        fill.color = Color.WHITE
+        canvas.drawCircle(fillX, trackY, if (state.hoveredKey == "SEEK") 10f else 7.5f, fill)
 
-        // Thumb dot
-        bgPaint.color = Color.WHITE
-        canvas.drawCircle(fillX, trackY, if (state.hoveredKey == "SEEK") 12f else 9f, bgPaint)
+        // Row 1 Right: compact white timestamp
+        text.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        text.textSize = 20f
+        text.color = Color.argb(235, 241, 245, 249)
+        canvas.drawText(formatDurationMs(state.positionMs), TEX_W - 78f, trackY + 7f, text)
 
-        // Draw Row 1 playback buttons
-        textPaint.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        for (b in row1Buttons) {
-            val hovered = state.hoveredKey == b.action.name
-            val label = when (b.action) {
-                Action.SEEK_BACK_30 -> "-30s"
-                Action.SEEK_BACK_10 -> "-10s"
-                Action.PLAY_PAUSE -> if (state.isPlaying) "II" else "▶"
-                Action.SEEK_FWD_10 -> "+10s"
-                Action.SEEK_FWD_30 -> "+30s"
-                Action.SPEED -> "${trimSpeed(state.speed)}x"
-                else -> ""
-            }
-            bgPaint.color = when {
-                b.isPrimary && hovered -> Color.rgb(96, 165, 250)
-                b.isPrimary -> Color.rgb(37, 99, 235)
-                hovered -> Color.argb(230, 51, 95, 175)
-                else -> Color.argb(200, 30, 36, 50)
-            }
-            canvas.drawRoundRect(b.rect, if (b.isPrimary) 36f else 20f, if (b.isPrimary) 36f else 20f, bgPaint)
-            strokePaint.color = if (hovered) Color.rgb(147, 197, 253) else Color.argb(75, 148, 163, 184)
-            strokePaint.strokeWidth = if (hovered) 3f else 1.5f
-            canvas.drawRoundRect(b.rect, if (b.isPrimary) 36f else 20f, if (b.isPrimary) 36f else 20f, strokePaint)
+        // Subtle hairline divider between Row 1 and Row 2
+        fill.color = Color.argb(38, 255, 255, 255)
+        canvas.drawRect(54f, 114f, TEX_W - 54f, 115.5f, fill)
 
-            textPaint.color = Color.WHITE
-            textPaint.textSize = if (b.isPrimary) 30f else 22f
-            canvas.drawText(label, b.rect.centerX(), b.rect.centerY() + (if (b.isPrimary) 11f else 8f), textPaint)
-        }
-
-        // Draw Row 2 controls & color/room selectors
+        // Row 2: [🔊/🔇]  [↺10]  [❚❚ / ▶]  [↻10]  [1x]
+        text.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         for (b in row2Buttons) {
             val hovered = state.hoveredKey == b.action.name
-            val label = when (b.action) {
-                Action.MUTE -> if (state.isMuted) "Mudo" else "Som"
-                Action.BG_COLOR -> shortBgLabel(state.bgLabel)
-                Action.ROOM -> state.roomLabel.take(8)
-                Action.SCREEN_MODE -> state.screenLabel
-                Action.STEREO_MODE -> state.stereoLabel
-                Action.INVERT_PITCH -> if (state.invertVerticalLook) "Inv↕" else "Câm↕"
-                Action.RECENTER -> "Centro"
-                Action.PIN_MENU -> if (state.menuPinned) "Fixado" else "Auto"
-                Action.EXIT -> "Sair"
-                else -> ""
+            val cx = b.rect.centerX()
+            val cy = b.rect.centerY()
+            val isPlay = b.action == Action.PLAY_PAUSE
+            if (hovered) {
+                fill.color = Color.argb(56, 255, 255, 255)
+                canvas.drawRoundRect(b.rect, 26f, 26f, fill)
+                stroke.color = Color.argb(180, 147, 197, 253)
+                stroke.strokeWidth = 2.2f
+                canvas.drawRoundRect(b.rect, 26f, 26f, stroke)
+            } else if (isPlay) {
+                fill.color = Color.argb(38, 255, 255, 255)
+                canvas.drawRoundRect(b.rect, 28f, 28f, fill)
             }
-            bgPaint.color = when {
-                b.action == Action.EXIT && hovered -> Color.rgb(220, 38, 38)
-                b.action == Action.EXIT -> Color.argb(175, 127, 29, 29)
-                b.action == Action.PIN_MENU && state.menuPinned -> Color.argb(215, 37, 99, 235)
-                b.action == Action.INVERT_PITCH && state.invertVerticalLook -> Color.argb(215, 37, 99, 235)
-                hovered -> Color.argb(225, 51, 95, 175)
-                else -> Color.argb(185, 24, 30, 42)
+            when (b.action) {
+                Action.MUTE -> drawSpeakerIcon(canvas, cx, cy, state.isMuted, fill, stroke)
+                Action.SEEK_BACK_10 -> drawSeekArcIcon(canvas, cx, cy, forward = false, stroke, text)
+                Action.PLAY_PAUSE -> drawPlayPauseIcon(canvas, cx, cy, state.isPlaying, fill)
+                Action.SEEK_FWD_10 -> drawSeekArcIcon(canvas, cx, cy, forward = true, stroke, text)
+                Action.SPEED -> {
+                    text.textSize = 23f
+                    text.color = Color.WHITE
+                    canvas.drawText("${trimSpeed(state.speed)}x", cx, cy + 8f, text)
+                }
+                else -> Unit
             }
-            canvas.drawRoundRect(b.rect, 18f, 18f, bgPaint)
-            strokePaint.color = if (hovered) Color.rgb(147, 197, 253) else Color.argb(60, 148, 163, 184)
-            strokePaint.strokeWidth = if (hovered) 3f else 1.4f
-            canvas.drawRoundRect(b.rect, 18f, 18f, strokePaint)
-
-            textPaint.color = Color.WHITE
-            textPaint.textSize = 18f
-            canvas.drawText(label, b.rect.centerX(), b.rect.centerY() + 6f, textPaint)
         }
+
+        // Row 3: [🔒/🔓]  [⌖]  [180°]  [SBS]  [◐]  [↕]
+        for (b in row3Buttons) {
+            val hovered = state.hoveredKey == b.action.name
+            val active = (b.action == Action.PIN_MENU && state.menuPinned) ||
+                (b.action == Action.INVERT_PITCH && state.invertVerticalLook)
+            val cx = b.rect.centerX()
+            val cy = b.rect.centerY()
+            if (hovered || active) {
+                fill.color = if (active) Color.argb(190, 37, 99, 235) else Color.argb(52, 255, 255, 255)
+                canvas.drawRoundRect(b.rect, 20f, 20f, fill)
+                stroke.color = if (hovered) Color.argb(180, 147, 197, 253) else Color.argb(110, 96, 165, 250)
+                stroke.strokeWidth = 2f
+                canvas.drawRoundRect(b.rect, 20f, 20f, stroke)
+            }
+            val iconColor = if (hovered || active) Color.WHITE else Color.argb(220, 226, 232, 240)
+            when (b.action) {
+                Action.PIN_MENU -> drawLockIcon(canvas, cx, cy, state.menuPinned, fill, stroke, iconColor)
+                Action.RECENTER -> drawRecenterIcon(canvas, cx, cy, fill, stroke, iconColor)
+                Action.SCREEN_MODE -> {
+                    text.textSize = 20f
+                    text.color = iconColor
+                    canvas.drawText(shortScreenLabel(state.screenLabel), cx, cy + 7f, text)
+                }
+                Action.STEREO_MODE -> {
+                    text.textSize = 20f
+                    text.color = iconColor
+                    canvas.drawText(state.stereoLabel.take(4), cx, cy + 7f, text)
+                }
+                Action.BG_COLOR -> drawContrastIcon(canvas, cx, cy, fill, stroke, iconColor)
+                Action.INVERT_PITCH -> drawVerticalArrowsIcon(canvas, cx, cy, stroke, iconColor)
+                else -> Unit
+            }
+        }
+    }
+
+    private fun drawCloseIcon(c: Canvas, cx: Float, cy: Float, r: Float, stroke: Paint, color: Int) {
+        stroke.color = color
+        stroke.strokeWidth = 3.4f
+        c.drawLine(cx - r, cy - r, cx + r, cy + r, stroke)
+        c.drawLine(cx + r, cy - r, cx - r, cy + r, stroke)
+    }
+
+    private fun drawPlayPauseIcon(c: Canvas, cx: Float, cy: Float, isPlaying: Boolean, fill: Paint) {
+        fill.color = Color.WHITE
+        if (isPlaying) {
+            c.drawRoundRect(RectF(cx - 14f, cy - 17f, cx - 4f, cy + 17f), 3f, 3f, fill)
+            c.drawRoundRect(RectF(cx + 4f, cy - 17f, cx + 14f, cy + 17f), 3f, 3f, fill)
+        } else {
+            val p = Path().apply {
+                moveTo(cx - 11f, cy - 18f)
+                lineTo(cx + 17f, cy)
+                lineTo(cx - 11f, cy + 18f)
+                close()
+            }
+            c.drawPath(p, fill)
+        }
+    }
+
+    private fun drawSpeakerIcon(c: Canvas, cx: Float, cy: Float, muted: Boolean, fill: Paint, stroke: Paint) {
+        fill.color = if (muted) Color.argb(175, 248, 113, 113) else Color.WHITE
+        val cone = Path().apply {
+            moveTo(cx - 16f, cy - 6f)
+            lineTo(cx - 8f, cy - 6f)
+            lineTo(cx + 2f, cy - 15f)
+            lineTo(cx + 2f, cy + 15f)
+            lineTo(cx - 8f, cy + 6f)
+            lineTo(cx - 16f, cy + 6f)
+            close()
+        }
+        c.drawPath(cone, fill)
+        stroke.strokeWidth = 3f
+        if (muted) {
+            stroke.color = Color.rgb(248, 113, 113)
+            c.drawLine(cx + 8f, cy - 8f, cx + 20f, cy + 8f, stroke)
+            c.drawLine(cx + 20f, cy - 8f, cx + 8f, cy + 8f, stroke)
+        } else {
+            stroke.color = Color.WHITE
+            c.drawArc(RectF(cx - 2f, cy - 10f, cx + 12f, cy + 10f), -55f, 110f, false, stroke)
+            c.drawArc(RectF(cx - 4f, cy - 16f, cx + 19f, cy + 16f), -55f, 110f, false, stroke)
+        }
+    }
+
+    private fun drawSeekArcIcon(c: Canvas, cx: Float, cy: Float, forward: Boolean, stroke: Paint, text: Paint) {
+        stroke.color = Color.WHITE
+        stroke.strokeWidth = 3f
+        val r = 19f
+        val oval = RectF(cx - r, cy - r, cx + r, cy + r)
+        if (forward) {
+            c.drawArc(oval, -60f, 300f, false, stroke)
+            // Arrow head near top-right
+            c.drawLine(cx + 9f, cy - 18f, cx + 18f, cy - 14f, stroke)
+            c.drawLine(cx + 9f, cy - 18f, cx + 10f, cy - 8f, stroke)
+        } else {
+            c.drawArc(oval, -120f, -300f, false, stroke)
+            // Arrow head near top-left
+            c.drawLine(cx - 9f, cy - 18f, cx - 18f, cy - 14f, stroke)
+            c.drawLine(cx - 9f, cy - 18f, cx - 10f, cy - 8f, stroke)
+        }
+        text.textSize = 15f
+        text.color = Color.WHITE
+        c.drawText("10", cx, cy + 5.5f, text)
+    }
+
+    private fun drawLockIcon(c: Canvas, cx: Float, cy: Float, locked: Boolean, fill: Paint, stroke: Paint, color: Int) {
+        stroke.color = color
+        stroke.strokeWidth = 2.8f
+        val shackleY = if (locked) cy - 14f else cy - 18f
+        c.drawArc(RectF(cx - 8f, shackleY, cx + 8f, shackleY + 18f), 180f, if (locked) 180f else 135f, false, stroke)
+        fill.color = color
+        c.drawRoundRect(RectF(cx - 11f, cy - 3f, cx + 11f, cy + 14f), 4f, 4f, fill)
+    }
+
+    private fun drawRecenterIcon(c: Canvas, cx: Float, cy: Float, fill: Paint, stroke: Paint, color: Int) {
+        stroke.color = color
+        stroke.strokeWidth = 2.8f
+        c.drawCircle(cx, cy, 12f, stroke)
+        fill.color = color
+        c.drawCircle(cx, cy, 3.6f, fill)
+        c.drawLine(cx - 17f, cy, cx - 9f, cy, stroke)
+        c.drawLine(cx + 9f, cy, cx + 17f, cy, stroke)
+        c.drawLine(cx, cy - 17f, cx, cy - 9f, stroke)
+        c.drawLine(cx, cy + 9f, cx, cy + 17f, stroke)
+    }
+
+    private fun drawContrastIcon(c: Canvas, cx: Float, cy: Float, fill: Paint, stroke: Paint, color: Int) {
+        stroke.color = color
+        stroke.strokeWidth = 2.8f
+        c.drawCircle(cx, cy, 12.5f, stroke)
+        fill.color = color
+        c.drawArc(RectF(cx - 12f, cy - 12f, cx + 12f, cy + 12f), 90f, 180f, true, fill)
+    }
+
+    private fun drawVerticalArrowsIcon(c: Canvas, cx: Float, cy: Float, stroke: Paint, color: Int) {
+        stroke.color = color
+        stroke.strokeWidth = 2.8f
+        c.drawLine(cx - 6f, cy - 12f, cx - 6f, cy + 12f, stroke)
+        c.drawLine(cx - 11f, cy - 6f, cx - 6f, cy - 12f, stroke)
+        c.drawLine(cx - 1f, cy - 6f, cx - 6f, cy - 12f, stroke)
+        c.drawLine(cx + 6f, cy - 12f, cx + 6f, cy + 12f, stroke)
+        c.drawLine(cx + 1f, cy + 6f, cx + 6f, cy + 12f, stroke)
+        c.drawLine(cx + 11f, cy + 6f, cx + 6f, cy + 12f, stroke)
+    }
+
+    private fun shortScreenLabel(raw: String): String = when {
+        raw.contains("180") -> "180°"
+        raw.contains("220") -> "220°"
+        raw.contains("270") -> "270°"
+        raw.contains("360") -> "360°"
+        raw.contains("EAC", ignoreCase = true) -> "EAC"
+        else -> "2D"
     }
 
     private fun trimSpeed(s: Float): String =
         if (s == s.toInt().toFloat()) "${s.toInt()}" else "%.2f".format(s).trimEnd('0').trimEnd('.')
-
-    private fun shortBgLabel(label: String): String = when {
-        label.contains("OLED") -> "OLED"
-        label.contains("Cinza Escuro") -> "Cinza+"
-        label.contains("Cinza Claro") -> "Cinza"
-        label.contains("Branco Suave") -> "Branco"
-        label.contains("Azul") -> "Azul"
-        label.contains("Vinho") -> "Vinho"
-        label.contains("Aurora") -> "Aurora"
-        label.contains("Âmbar") -> "Âmbar"
-        label.contains("Brilho") -> "Halo"
-        else -> label.take(7)
-    }
 }

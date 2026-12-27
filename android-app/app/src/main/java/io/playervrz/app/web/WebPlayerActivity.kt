@@ -201,6 +201,7 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
     private val showStreamsSheet = mutableStateOf(false)
     private val selectedStreamForChoice = mutableStateOf<DetectedStream?>(null)
     private val mediaBannerDismissed = mutableStateOf(false)
+    private val vrPillDismissed = mutableStateOf(false)
     private val showBookmarksSheet = mutableStateOf(false)
     private val showMenu = mutableStateOf(false)
     private val showFindBar = mutableStateOf(false)
@@ -649,6 +650,73 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
                                 },
                                 modifier = Modifier.fillMaxSize()
                             )
+
+                            // Sleek floating bottom "Assistir em VR" pill (matches reference AstalaVR flow)
+                            if (streamCount > 0 && !vrPillDismissed.value && customFullscreenView.value == null) {
+                                Surface(
+                                    shape = RoundedCornerShape(24.dp),
+                                    color = Color(0xFF192447).copy(alpha = 0.94f),
+                                    border = BorderStroke(1.dp, Color(0xFF4F6CC4).copy(alpha = 0.72f)),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(bottom = 18.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.clickable {
+                                                val best = pickBestStreamForVr(tab?.detectedStreams.orEmpty())
+                                                if (best != null) {
+                                                    val pageUrl = tab?.url?.value
+                                                    val ua = tab?.userAgent
+                                                    startActivity(
+                                                        VrPlayerActivity.createIntent(
+                                                            this@WebPlayerActivity,
+                                                            best.url,
+                                                            best.label,
+                                                            vrSplit = true,
+                                                            referer = pageUrl,
+                                                            userAgent = ua,
+                                                            headers = best.headers,
+                                                            sourcePageUrl = pageUrl,
+                                                            forceHls = best.kind == "HLS"
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.ViewInAr,
+                                                contentDescription = "Assistir em VR",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                "Assistir em VR",
+                                                color = Color.White,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { vrPillDismissed.value = true },
+                                            modifier = Modifier.size(26.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Close,
+                                                contentDescription = "Dispensar",
+                                                tint = Color.White.copy(alpha = 0.78f),
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -1108,7 +1176,7 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
             if (desktopModeState.value) userAgentString = DESKTOP_UA
             holder.userAgent = userAgentString ?: StreamDataSourceFactory.DEFAULT_MOBILE_UA
         }
-        WebXrCompatBridge.installDocumentStartScript(wv, defaultStereoSplit = true)
+        WebXrCompatBridge.installDocumentStartScript(wv, defaultStereoSplit = true, skipDedicatedHosts = true)
 
         wv.setOnTouchListener { _, ev ->
             if (ev.action == MotionEvent.ACTION_DOWN || ev.action == MotionEvent.ACTION_UP) {
@@ -1194,6 +1262,7 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
                     holder.blockedRequests.clear()
                     holder.detectedStreams.clear()
                     mediaBannerDismissed.value = false
+                    vrPillDismissed.value = false
                     holder.redirectToastShown = false
                     holder.canGoBack.value = view?.canGoBack() == true
                     holder.canGoForward.value = view?.canGoForward() == true
@@ -1201,7 +1270,7 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
                     siteXrSessionActive = false
                     hasXrBasePose = false
                     syncXrSensorState()
-                    view?.evaluateJavascript(WebXrCompatBridge.buildInitScript(defaultStereoSplit = true), null)
+                    view?.evaluateJavascript(WebXrCompatBridge.buildInitScript(defaultStereoSplit = true, skipDedicatedHosts = true), null)
                     browserStore.recordVisitedHost(AdBlockEngine.extractHost(url), settingsState.value.privateSession)
                 }
             }
@@ -1425,7 +1494,7 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
     }
 
     private fun injectShield(view: WebView?, url: String?) {
-        view?.evaluateJavascript(WebXrCompatBridge.buildInitScript(defaultStereoSplit = true), null)
+        view?.evaluateJavascript(WebXrCompatBridge.buildInitScript(defaultStereoSplit = true, skipDedicatedHosts = true), null)
         val host = AdBlockEngine.extractHost(url)
         val js = AdBlockEngine.buildInjectedScript(
             level = settingsState.value.adBlockLevel,
@@ -1485,7 +1554,24 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
             return
         }
         mediaBannerDismissed.value = false
+        vrPillDismissed.value = false
         holder.detectedStreams.add(0, DetectedStream(url = url, label = cleanLabel.ifBlank { "Vídeo" }, kind = kind, headers = mergedHeaders))
+    }
+
+    private fun pickBestStreamForVr(streams: List<DetectedStream>): DetectedStream? {
+        if (streams.isEmpty()) return null
+        val resRegex = Regex("(\\d{3,4})p", RegexOption.IGNORE_CASE)
+        return streams.maxByOrNull { s ->
+            val res = resRegex.find(s.url)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: resRegex.find(s.label)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: 0
+            val kindBonus = when (s.kind.uppercase()) {
+                "MP4" -> 200
+                "HLS" -> 150
+                else -> 50
+            }
+            res * 10 + kindBonus
+        }
     }
 
     private fun navigateInput(raw: String) {

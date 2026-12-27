@@ -90,7 +90,7 @@ object VrRoomGeometry {
         rows: Int = 12,
         centerY: Float = 0.0f
     ): GlMesh {
-        val heightM = widthM / aspect.coerceIn(0.6f, 2.8f)
+        val heightM = widthM / aspect.coerceIn(0.6f, 5.0f)
         val vertCount = (cols + 1) * (rows + 1)
         val pos = FloatArray(vertCount * 3)
         val uv = FloatArray(vertCount * 2)
@@ -167,7 +167,7 @@ object VrRoomGeometry {
         val rz = dz / len
         if (rz >= -0.05f) return null
 
-        val heightM = widthM / aspect.coerceIn(0.6f, 2.8f)
+        val heightM = widthM / aspect.coerceIn(0.6f, 5.0f)
         val curveRad = Math.toRadians(curvatureDeg.coerceIn(-120f, 120f).toDouble()).toFloat()
 
         val hitX: Float

@@ -438,20 +438,60 @@ object AdBlockEngine {
     }
   }
 
+  function resolveStreamUrl(raw) {
+    try {
+      if (!raw) return '';
+      var abs = new URL(String(raw), window.location.href).href;
+      return (abs.indexOf('http://') === 0 || abs.indexOf('https://') === 0) ? abs : '';
+    } catch (e) {
+      return '';
+    }
+  }
+
   function scanVideos() {
     if (!findOn) return;
     var vids = document.querySelectorAll('video');
     for (var i = 0; i < vids.length; i++) {
       var v = vids[i];
-      if (v.currentSrc) reportStream(v.currentSrc, document.title, '');
-      if (v.src) reportStream(v.src, document.title, '');
+      if (!v.__vrzHooked) {
+        v.__vrzHooked = true;
+        var recheck = function() {
+          try {
+            if (this.currentSrc) reportStream(resolveStreamUrl(this.currentSrc), document.title, '');
+            if (this.src) reportStream(resolveStreamUrl(this.src), document.title, '');
+          } catch (e) {}
+        };
+        try { v.addEventListener('play', recheck, { passive: true }); } catch (e) {}
+        try { v.addEventListener('loadedmetadata', recheck, { passive: true }); } catch (e) {}
+      }
+      if (v.currentSrc) reportStream(resolveStreamUrl(v.currentSrc), document.title, '');
+      if (v.src) reportStream(resolveStreamUrl(v.src), document.title, '');
       var srcs = v.querySelectorAll('source');
       for (var j = 0; j < srcs.length; j++) {
-        if (srcs[j].src) reportStream(srcs[j].src, document.title, '');
+        if (srcs[j].src) reportStream(resolveStreamUrl(srcs[j].src), document.title, '');
+        var rawAttr = srcs[j].getAttribute && srcs[j].getAttribute('src');
+        if (rawAttr) reportStream(resolveStreamUrl(rawAttr), document.title, '');
       }
     }
     var og = document.querySelector('meta[property="og:video"], meta[property="og:video:url"], meta[property="og:video:secure_url"]');
-    if (og && og.content) reportStream(og.content, document.title, '');
+    if (og && og.content) reportStream(resolveStreamUrl(og.content), document.title, '');
+    if (/(astalavr|deovr)/i.test(window.location.hostname || '')) {
+      var scripts = document.querySelectorAll('script:not([src])');
+      var re = /https?:\\?\/\\?\/[^"'\s<>\\]+?\.(?:mp4|m3u8)(?:\?[^"'\s<>\\]*)?/gi;
+      for (var k = 0; k < scripts.length; k++) {
+        var txt = scripts[k].textContent || '';
+        if (txt.length < 20 || txt.length > 180000) continue;
+        var m;
+        var count = 0;
+        while ((m = re.exec(txt)) !== null && count < 12) {
+          var clean = m[0].replace(/\\\//g, '/');
+          if (!/preview|thumb|trailer|sample|poster|sprite/i.test(clean)) {
+            reportStream(resolveStreamUrl(clean), document.title, clean.indexOf('.m3u8') !== -1 ? 'HLS' : 'MP4');
+            count++;
+          }
+        }
+      }
+    }
   }
 
   // 7. Notify VR Browser when user focuses a text/search input so 3D floating keyboard opens automatically

@@ -24,10 +24,12 @@ object WebXrCompatBridge {
      * Builds the idempotent JS bridge script injected at document start (and fallback on page commit).
      * @param defaultStereoSplit true in direct 2D/fullscreen WebView; false inside VrBrowserActivity SBS renderer.
      */
-    fun buildInitScript(defaultStereoSplit: Boolean): String {
+    fun buildInitScript(defaultStereoSplit: Boolean, skipDedicatedHosts: Boolean = false): String {
         val stereoFlag = if (defaultStereoSplit) "true" else "false"
+        val skipFlag = if (skipDedicatedHosts) "true" else "false"
         return """
 (function() {
+  if ($skipFlag && /(^|\.)(astalavr|deovr)\./i.test(window.location.hostname || '')) return;
   if (window.__vrzWebXrReady) {
     window.__vrzStereoSplit = $stereoFlag;
     return;
@@ -820,12 +822,12 @@ object WebXrCompatBridge {
     }
 
     @SuppressLint("RequiresFeature")
-    fun installDocumentStartScript(webView: WebView, defaultStereoSplit: Boolean) {
+    fun installDocumentStartScript(webView: WebView, defaultStereoSplit: Boolean, skipDedicatedHosts: Boolean = false) {
         runCatching {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 WebViewCompat.addDocumentStartJavaScript(
                     webView,
-                    buildInitScript(defaultStereoSplit),
+                    buildInitScript(defaultStereoSplit, skipDedicatedHosts = skipDedicatedHosts),
                     setOf("*")
                 )
             }

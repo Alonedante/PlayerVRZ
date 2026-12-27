@@ -165,11 +165,11 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
     private val distanceCmState = mutableStateOf(495)
     private val curveState = mutableStateOf(25)
 
-    // 3D Curved Floating VR Control Deck state (rendered inside OpenGL stereo pass!)
+    // Compact pure-black 3D curved floating VR icon pill (rendered inside OpenGL stereo pass!)
     private val HUD_DIST = 4.3f
-    private val HUD_WIDTH = 4.2f
-    private val HUD_CENTER_Y = -1.85f
-    private val HUD_CURVE_DEG = 22f
+    private val HUD_WIDTH = 2.65f
+    private val HUD_CENTER_Y = -1.32f
+    private val HUD_CURVE_DEG = 16f
     private val hudBitmapA: Bitmap = Bitmap.createBitmap(VrFloatingHud.TEX_W, VrFloatingHud.TEX_H, Bitmap.Config.ARGB_8888)
     private val hudBitmapB: Bitmap = Bitmap.createBitmap(VrFloatingHud.TEX_W, VrFloatingHud.TEX_H, Bitmap.Config.ARGB_8888)
     private var useHudBufferA = true
@@ -857,8 +857,7 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
         val onTopBar = now >= topBarCooldownUntilMs && VrTopRecenterButton.isPitchHit(lookPitch)
         val wantTopAlpha = when {
             onTopBar || justCentered -> 1f
-            lookPitch > 12f || kotlin.math.abs(lookYaw) > 32f -> 0.96f
-            hudPinnedState.value || !isPlayingState.value -> 0.72f
+            lookPitch > 16f || kotlin.math.abs(lookYaw) > 45f -> 0.92f
             else -> 0.0f
         }
         if (onTopBar) {
