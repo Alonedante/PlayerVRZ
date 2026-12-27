@@ -211,11 +211,17 @@ fun SourcesScreen(
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 Surface(shape = RoundedCornerShape(16.dp), color = VrzSurface, border = BorderStroke(1.dp, VrzOutline), modifier = Modifier.weight(1f)) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Navegador Web", color = VrzText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Text("DuckDuckGo / YouTube", color = VrzTextDim, fontSize = 12.sp)
-                        OutlinedButton(onClick = { onOpenWeb(null) }, border = BorderStroke(1.dp, VrzOutline)) {
-                            Text("Abrir", color = accent, fontSize = 12.sp)
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Navegador Web + VR", color = VrzText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Com escudo anti-popup e vídeo em VR", color = VrzTextDim, fontSize = 11.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(onClick = { onOpenWeb(null) }, border = BorderStroke(1.dp, VrzOutline)) {
+                                Text("2D", color = VrzText, fontSize = 12.sp)
+                            }
+                            Button(
+                                onClick = { context.startActivity(io.playervrz.app.web.VrBrowserActivity.createIntent(context, null)) },
+                                colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = MaterialTheme.colorScheme.onPrimary)
+                            ) { Text("VR", fontSize = 12.sp) }
                         }
                     }
                 }

@@ -175,7 +175,7 @@ fun LibraryScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 SourceShortcutCard("Arquivo", Icons.Rounded.FolderOpen, VrzFolderTint, Modifier.weight(1f), onPickFile)
                 SourceShortcutCard("Rede", Icons.Rounded.Link, VrzServerTint, Modifier.weight(1f), onOpenSources)
-                SourceShortcutCard("Web", Icons.Rounded.Language, VrzStorageTint, Modifier.weight(1f), onOpenBrowser)
+                SourceShortcutCard("Web / VR", Icons.Rounded.Language, VrzStorageTint, Modifier.weight(1f), onOpenBrowser)
             }
         }
 

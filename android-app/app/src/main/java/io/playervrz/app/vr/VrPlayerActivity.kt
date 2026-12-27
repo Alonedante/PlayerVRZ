@@ -9,17 +9,21 @@ import android.hardware.SensorManager
 import android.net.Uri
 import android.opengl.GLSurfaceView
 import android.os.Bundle
+import android.view.GestureDetector
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,43 +34,42 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CenterFocusStrong
-import androidx.compose.material.icons.rounded.Forward10
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -78,49 +81,73 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import io.playervrz.app.PlayerVrzApp
+import io.playervrz.app.data.AspectMode
 import io.playervrz.app.data.LastPlayedMedia
+import io.playervrz.app.data.PlayerVrzSettings
 import io.playervrz.app.data.ScreenType
 import io.playervrz.app.data.StereoType
 import io.playervrz.app.data.TapAction
+import io.playervrz.app.data.VrEnvironment
 import io.playervrz.app.data.formatDurationMs
+import io.playervrz.app.player.RegularPlayerActivity
 import io.playervrz.app.ui.theme.PlayerVrzTheme
-import io.playervrz.app.ui.theme.VrzAccent
-import io.playervrz.app.ui.theme.VrzAccent2
+import io.playervrz.app.ui.theme.VrzOutline
 import io.playervrz.app.ui.theme.VrzSurface
+import io.playervrz.app.ui.theme.VrzSurface2
+import io.playervrz.app.ui.theme.VrzText
+import io.playervrz.app.ui.theme.VrzTextDim
+import io.playervrz.app.web.VrBrowserActivity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
+/**
+ * Full Stereoscopic VR Video Player with:
+ * - Two-pass FBO Cardboard K1/K2/K3 distortion + chromatic aberration + Anaglyph
+ * - 8 procedural 3D architectural rooms with Film Light ambient glow
+ * - Instant toggle between VR Lenses (SBS) and full-screen 3D Magic Window
+ * - Full in-VR control drawer for shape, stereo, room, zoom, distance, curve, speed, audio & format memory
+ */
 class VrPlayerActivity : ComponentActivity(), SensorEventListener {
 
-    private lateinit var player: ExoPlayer
-    private lateinit var renderer: VrShaderRenderer
-    private var glView: GLSurfaceView? = null
-    private var videoSurface: Surface? = null
-    private lateinit var sensorManager: SensorManager
+    private var player: ExoPlayer? = null
+    private var renderer: VrShaderRenderer? = null
+    private var glSurfaceView: GLSurfaceView? = null
+    private var pendingVideoSurface: Surface? = null
+    private var sensorManager: SensorManager? = null
     private var rotationSensor: Sensor? = null
-    private var gyroEnabled = true
-    private val rotMatrix = FloatArray(9)
-    private val remapped = FloatArray(9)
-    private val euler = FloatArray(3)
 
     private var mediaUri = ""
-    private var mediaTitle = "PlayerVRZ"
+    private var mediaTitle = "Vídeo VR"
+    private var startPositionMs = 0L
+
+    private val currentSettings = mutableStateOf(PlayerVrzSettings())
     private val screenTypeState = mutableStateOf(ScreenType.DOME_180)
     private val stereoTypeState = mutableStateOf(StereoType.SBS)
+    private val aspectState = mutableStateOf(AspectMode.SOURCE)
     private val eyeSwapState = mutableStateOf(false)
+    private val splitStereoState = mutableStateOf(true)
     private val anaglyphState = mutableStateOf(false)
-    private val vrSplitState = mutableStateOf(true)
-    private val showCrosshairState = mutableStateOf(true)
-    private val isPlayingState = mutableStateOf(true)
-    private val posState = mutableLongStateOf(0L)
-    private val durState = mutableLongStateOf(0L)
+    private val envState = mutableStateOf(VrEnvironment.CINEMA)
+    private val videoAspectState = mutableFloatStateOf(16f / 9f)
+    private val isPlayingState = mutableStateOf(false)
+    private val isMutedState = mutableStateOf(false)
     private val speedState = mutableFloatStateOf(1.0f)
-    private val skipSecState = mutableIntStateOf(10)
-    private val autoHideSecState = mutableIntStateOf(4)
-    private val doubleTapActionState = mutableStateOf(TapAction.PLAY_PAUSE)
+    private val hudVisibleState = mutableStateOf(true)
+    private val tuningOpenState = mutableStateOf(false)
+    private val zoomState = mutableStateOf(100)
+    private val distanceCmState = mutableStateOf(495)
+    private val curveState = mutableStateOf(25)
+
+    private val rotMatrix = FloatArray(9)
+    private val remappedMatrix = FloatArray(9)
+    private val orientationAngles = FloatArray(3)
+    private var lastTouchX = 0f
+    private var lastTouchY = 0f
+    private var gestureDetector: GestureDetector? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -128,207 +155,467 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
         hideSystemBars()
 
         mediaUri = intent.getStringExtra(EXTRA_URI).orEmpty()
-        mediaTitle = intent.getStringExtra(EXTRA_TITLE) ?: "Vídeo VR"
-        val startPos = intent.getLongExtra(EXTRA_POS_MS, 0L)
+        mediaTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "Vídeo VR" }
+        startPositionMs = intent.getLongExtra(EXTRA_POS_MS, 0L)
         val extraScreen = intent.getStringExtra(EXTRA_SCREEN)
         val extraStereo = intent.getStringExtra(EXTRA_STEREO)
+        splitStereoState.value = intent.getBooleanExtra(EXTRA_SPLIT, true)
 
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
-        rotationSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-
-        player = ExoPlayer.Builder(this).build().apply {
-            addListener(object : Player.Listener {
-                override fun onIsPlayingChanged(isPlaying: Boolean) { isPlayingState.value = isPlaying }
-                override fun onPlaybackStateChanged(playbackState: Int) { durState.longValue = duration.coerceAtLeast(0L) }
-            })
-            if (mediaUri.isNotBlank()) {
-                setMediaItem(MediaItem.fromUri(Uri.parse(mediaUri)))
-                prepare()
-                if (startPos > 0L) seekTo(startPos)
-                playWhenReady = true
-            }
-        }
-
-        renderer = VrShaderRenderer { st ->
-            runOnUiThread {
-                videoSurface?.release()
-                val surface = Surface(st)
-                videoSurface = surface
-                player.setVideoSurface(surface)
-            }
-        }
+        rotationSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+            ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
 
         val app = application as PlayerVrzApp
+        val vrRenderer = VrShaderRenderer { surfaceTexture ->
+            val videoSurface = Surface(surfaceTexture)
+            runOnUiThread {
+                pendingVideoSurface?.release()
+                pendingVideoSurface = videoSurface
+                player?.setVideoSurface(videoSurface)
+            }
+        }
+        renderer = vrRenderer
+
+        gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                hudVisibleState.value = !hudVisibleState.value
+                return true
+            }
+
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                runAction(currentSettings.value.doubleTapAction)
+                return true
+            }
+
+            override fun onLongPress(e: MotionEvent) {
+                runAction(currentSettings.value.longPressAction)
+            }
+        })
+
         lifecycleScope.launch {
             val s = app.store.settingsFlow.first()
-            renderer.applySettings(s)
-            val mem = if (s.rememberMediaVrFormat && mediaUri.isNotBlank()) {
-                app.store.lookupMediaFormat(s.formatMemoryJson, mediaUri)
-            } else null
-
-            screenTypeState.value = extraScreen?.let { key -> ScreenType.entries.firstOrNull { it.key == key } }
-                ?: mem?.screenType ?: s.defaultScreenType
-            stereoTypeState.value = extraStereo?.let { key -> StereoType.entries.firstOrNull { it.key == key } }
-                ?: mem?.stereoType ?: s.defaultStereoType
-            eyeSwapState.value = mem?.eyeSwap ?: s.eyeSwap
+            currentSettings.value = s
+            envState.value = s.environment
+            zoomState.value = s.screenZoomPercent
+            distanceCmState.value = s.screenDistanceCm
+            curveState.value = s.screenCurvature
             anaglyphState.value = s.anaglyphEnabled
-            vrSplitState.value = intent.getBooleanExtra(EXTRA_VR_SPLIT, true)
-            showCrosshairState.value = s.showCrosshair
-            skipSecState.intValue = s.timeSkipSec
-            autoHideSecState.intValue = s.controlsAutoHideSec
-            doubleTapActionState.value = s.doubleTapAction
-            speedState.floatValue = s.defaultSpeed
-            player.setPlaybackSpeed(s.defaultSpeed)
-            if (s.startMuted) player.volume = 0f
+            aspectState.value = s.defaultAspect
+            speedState.value = s.defaultSpeed
+            isMutedState.value = s.startMuted
 
-            renderer.screenType = screenTypeState.value
-            renderer.stereoType = stereoTypeState.value
-            renderer.eyeSwap = eyeSwapState.value
-            renderer.vrSplitEnabled = vrSplitState.value
-            gyroEnabled = s.gyroscopeEnabled
-            registerSensors()
+            val remembered = if (s.rememberMediaVrFormat) app.store.lookupMediaFormat(s.formatMemoryJson, mediaUri) else null
+            screenTypeState.value = ScreenType.entries.firstOrNull { it.key == extraScreen }
+                ?: remembered?.screenType ?: s.defaultScreenType
+            stereoTypeState.value = StereoType.entries.firstOrNull { it.key == extraStereo }
+                ?: remembered?.stereoType ?: s.defaultStereoType
+            eyeSwapState.value = remembered?.eyeSwap ?: s.eyeSwap
+
+            syncRendererConfig()
+            initPlayer(s)
         }
 
         setContent {
-            PlayerVrzTheme {
-                LaunchedEffect(isPlayingState.value) {
-                    while (isPlayingState.value) {
-                        posState.longValue = player.currentPosition.coerceAtLeast(0L)
-                        durState.longValue = player.duration.coerceAtLeast(0L)
-                        delay(500)
+            val s = currentSettings.value
+            val screen = screenTypeState.value
+            val stereo = stereoTypeState.value
+            val env = envState.value
+            val split = splitStereoState.value
+            val anaglyph = anaglyphState.value
+            val hudVisible = hudVisibleState.value
+            val tuningOpen = tuningOpenState.value
+            val playing = isPlayingState.value
+            val muted = isMutedState.value
+            val speed = speedState.floatValue
+            val zoom = zoomState.value
+            val dist = distanceCmState.value
+            val curve = curveState.value
+
+            var posMs by remember { mutableLongStateOf(0L) }
+            var durMs by remember { mutableLongStateOf(1L) }
+
+            LaunchedEffect(Unit) {
+                while (true) {
+                    player?.let { p ->
+                        posMs = p.currentPosition.coerceAtLeast(0L)
+                        durMs = p.duration.takeIf { it > 0 } ?: 1L
+                    }
+                    delay(350)
+                }
+            }
+
+            LaunchedEffect(hudVisible, playing, tuningOpen) {
+                if (hudVisible && playing && !tuningOpen) {
+                    delay((s.controlsAutoHideSec.coerceIn(2, 15)) * 1000L)
+                    hudVisibleState.value = false
+                }
+            }
+
+            PlayerVrzTheme(privateSession = s.privateSession) {
+                val accent = MaterialTheme.colorScheme.primary
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            GLSurfaceView(ctx).apply {
+                                setEGLContextClientVersion(2)
+                                setRenderer(vrRenderer)
+                                renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                                setOnTouchListener { _, ev -> handleGlTouch(ev) }
+                                glSurfaceView = this
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    // Center divider line when Cardboard SBS lenses are active
+                    if (split) {
+                        Box(
+                            Modifier
+                                .align(Alignment.Center)
+                                .width(1.dp)
+                                .fillMaxSize()
+                                .background(Color.White.copy(alpha = 0.22f))
+                        )
+                    }
+
+                    // Animated HUD Overlay
+                    AnimatedVisibility(
+                        visible = hudVisible,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.34f))
+                                .clickable(
+                                    indication = null,
+                                    interactionSource = remember { MutableInteractionSource() }
+                                ) { hudVisibleState.value = false }
+                        ) {
+                            // Top Bar
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .align(Alignment.TopCenter)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    IconButton(onClick = { saveAndFinish() }) {
+                                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Voltar", tint = Color.White)
+                                    }
+                                    Column {
+                                        Text(mediaTitle, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${screen.shortLabel} · ${stereo.shortLabel} · ${env.label}", color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp)
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    FilterChip(
+                                        selected = split,
+                                        onClick = { splitStereoState.value = !split; syncRendererConfig() },
+                                        label = { Text(if (split) "Lentes SBS" else "Tela 3D", fontSize = 11.sp) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = accent,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                            containerColor = VrzSurface.copy(alpha = 0.85f),
+                                            labelColor = Color.White
+                                        )
+                                    )
+                                    IconButton(onClick = {
+                                        tuningOpenState.value = !tuningOpenState.value
+                                    }) {
+                                        Icon(Icons.Rounded.Tune, contentDescription = "Ajustes VR", tint = if (tuningOpen) accent else Color.White)
+                                    }
+                                    IconButton(onClick = {
+                                        startActivity(VrBrowserActivity.createIntent(this@VrPlayerActivity, null))
+                                    }) {
+                                        Icon(Icons.Rounded.Public, contentDescription = "Navegador VR", tint = Color.White)
+                                    }
+                                    IconButton(onClick = {
+                                        startActivity(RegularPlayerActivity.createIntent(this@VrPlayerActivity, mediaUri, mediaTitle))
+                                        finish()
+                                    }) {
+                                        Icon(Icons.Rounded.ViewInAr, contentDescription = "Modo 2D", tint = Color.White)
+                                    }
+                                }
+                            }
+
+                            // Bottom Controls Deck
+                            Surface(
+                                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                                color = VrzSurface.copy(alpha = 0.90f),
+                                border = BorderStroke(1.dp, VrzOutline),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {}
+                            ) {
+                                Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (tuningOpen) {
+                                        VrQuickTuningPanel(
+                                            zoom = zoom,
+                                            distCm = dist,
+                                            curve = curve,
+                                            anaglyph = anaglyph,
+                                            accent = accent,
+                                            onZoom = { zoomState.value = it; syncRendererConfig() },
+                                            onDist = { distanceCmState.value = it; syncRendererConfig() },
+                                            onCurve = { curveState.value = it; syncRendererConfig() },
+                                            onToggleAnaglyph = { anaglyphState.value = !anaglyphState.value; syncRendererConfig() },
+                                            onSaveMemory = {
+                                                lifecycleScope.launch {
+                                                    app.store.rememberMediaFormat(mediaUri, screen, stereo, eyeSwapState.value)
+                                                }
+                                                Toast.makeText(this@VrPlayerActivity, "Formato memorizado para este vídeo", Toast.LENGTH_SHORT).show()
+                                            }
+                                        )
+                                    }
+
+                                    // Seek bar
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                        Text(formatDurationMs(posMs), color = VrzText, fontSize = 11.sp)
+                                        Slider(
+                                            value = (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f),
+                                            onValueChange = { frac -> player?.seekTo((frac * durMs).toLong()) },
+                                            colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
+                                            modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                                        )
+                                        Text(formatDurationMs(durMs), color = VrzTextDim, fontSize = 11.sp)
+                                    }
+
+                                    // Main playback buttons + quick chips
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            IconButton(onClick = { player?.let { it.seekTo((it.currentPosition - s.timeSkipSec * 1000L).coerceAtLeast(0L)) } }) {
+                                                Icon(Icons.Rounded.FastRewind, contentDescription = "Voltar", tint = Color.White)
+                                            }
+                                            IconButton(onClick = { player?.let { if (it.isPlaying) it.pause() else it.play() } }) {
+                                                Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = "Play/Pause", tint = accent, modifier = Modifier.size(32.dp))
+                                            }
+                                            IconButton(onClick = { player?.let { it.seekTo(it.currentPosition + s.timeSkipSec * 1000L) } }) {
+                                                Icon(Icons.Rounded.FastForward, contentDescription = "Avançar", tint = Color.White)
+                                            }
+                                            IconButton(onClick = {
+                                                val next = !muted
+                                                isMutedState.value = next
+                                                player?.volume = if (next) 0f else 1f
+                                            }) {
+                                                Icon(if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp, contentDescription = "Áudio", tint = Color.White)
+                                            }
+                                            IconButton(onClick = { vrRenderer.recenter() }) {
+                                                Icon(Icons.Rounded.CenterFocusStrong, contentDescription = "Recentralizar", tint = Color.White)
+                                            }
+                                            IconButton(onClick = { eyeSwapState.value = !eyeSwapState.value; syncRendererConfig() }) {
+                                                Icon(Icons.Rounded.SwapHoriz, contentDescription = "Inverter olhos", tint = if (eyeSwapState.value) accent else Color.White)
+                                            }
+                                        }
+
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            item {
+                                                QuickCycleChip("${speed}x") {
+                                                    val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+                                                    val next = speeds[(speeds.indexOfFirst { it >= speed }.coerceAtLeast(0) + 1) % speeds.size]
+                                                    speedState.floatValue = next
+                                                    player?.setPlaybackSpeed(next)
+                                                }
+                                            }
+                                            items(ScreenType.entries) { mode ->
+                                                FilterChip(
+                                                    selected = screen == mode,
+                                                    onClick = { screenTypeState.value = mode; syncRendererConfig() },
+                                                    label = { Text(mode.shortLabel, fontSize = 11.sp) },
+                                                    colors = FilterChipDefaults.filterChipColors(
+                                                        selectedContainerColor = accent,
+                                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                                        containerColor = VrzSurface2,
+                                                        labelColor = VrzText
+                                                    )
+                                                )
+                                            }
+                                            items(StereoType.entries) { st ->
+                                                FilterChip(
+                                                    selected = stereo == st,
+                                                    onClick = { stereoTypeState.value = st; syncRendererConfig() },
+                                                    label = { Text(st.shortLabel, fontSize = 11.sp) },
+                                                    colors = FilterChipDefaults.filterChipColors(
+                                                        selectedContainerColor = MaterialTheme.colorScheme.secondary,
+                                                        selectedLabelColor = MaterialTheme.colorScheme.onSecondary,
+                                                        containerColor = VrzSurface2,
+                                                        labelColor = VrzText
+                                                    )
+                                                )
+                                            }
+                                            items(VrEnvironment.entries) { room ->
+                                                FilterChip(
+                                                    selected = env == room,
+                                                    onClick = { envState.value = room; syncRendererConfig() },
+                                                    label = { Text(room.label, fontSize = 11.sp) },
+                                                    colors = FilterChipDefaults.filterChipColors(
+                                                        selectedContainerColor = accent.copy(alpha = 0.25f),
+                                                        selectedLabelColor = accent,
+                                                        containerColor = VrzSurface2,
+                                                        labelColor = VrzTextDim
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-
-                VrHudOverlay(
-                    title = mediaTitle,
-                    screenType = screenTypeState.value,
-                    stereoType = stereoTypeState.value,
-                    eyeSwap = eyeSwapState.value,
-                    anaglyph = anaglyphState.value,
-                    vrSplit = vrSplitState.value,
-                    showCrosshair = showCrosshairState.value,
-                    isPlaying = isPlayingState.value,
-                    posMs = posState.longValue,
-                    durMs = durState.longValue,
-                    speed = speedState.floatValue,
-                    skipSec = skipSecState.intValue,
-                    autoHideSec = autoHideSecState.intValue,
-                    onBack = { finish() },
-                    onTogglePlay = { if (player.isPlaying) player.pause() else player.play() },
-                    onSeekBy = { deltaMs ->
-                        val next = (player.currentPosition + deltaMs).coerceIn(0L, player.duration.coerceAtLeast(0L))
-                        player.seekTo(next)
-                        posState.longValue = next
-                    },
-                    onSeekTo = { target ->
-                        player.seekTo(target)
-                        posState.longValue = target
-                    },
-                    onSelectScreen = { mode ->
-                        screenTypeState.value = mode
-                        renderer.screenType = mode
-                    },
-                    onSelectStereo = { st ->
-                        stereoTypeState.value = st
-                        renderer.stereoType = st
-                    },
-                    onToggleEyeSwap = {
-                        val next = !eyeSwapState.value
-                        eyeSwapState.value = next
-                        renderer.eyeSwap = next
-                    },
-                    onToggleAnaglyph = {
-                        val next = !anaglyphState.value
-                        anaglyphState.value = next
-                        renderer.anaglyphEnabled = next
-                    },
-                    onToggleSplit = {
-                        val next = !vrSplitState.value
-                        vrSplitState.value = next
-                        renderer.vrSplitEnabled = next
-                    },
-                    onRecenter = { renderer.recenter() },
-                    onCycleSpeed = {
-                        val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
-                        val idx = speeds.indexOfFirst { it == speedState.floatValue }.let { if (it < 0) 2 else it }
-                        val next = speeds[(idx + 1) % speeds.size]
-                        speedState.floatValue = next
-                        player.setPlaybackSpeed(next)
-                    },
-                    onDoubleTap = {
-                        when (doubleTapActionState.value) {
-                            TapAction.RECENTER -> renderer.recenter()
-                            TapAction.PLAY_PAUSE -> if (player.isPlaying) player.pause() else player.play()
-                            else -> Unit
-                        }
-                    },
-                    onDrag = { dx, dy -> renderer.addTouchDelta(dx * 0.14f, dy * 0.14f) },
-                    glFactory = { ctx ->
-                        GLSurfaceView(ctx).apply {
-                            setEGLContextClientVersion(2)
-                            setRenderer(renderer)
-                            renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
-                            glView = this
-                        }
-                    }
-                )
             }
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        glView?.onResume()
-        registerSensors()
+    private fun initPlayer(s: PlayerVrzSettings) {
+        if (mediaUri.isBlank()) return
+        val exo = ExoPlayer.Builder(this).build().apply {
+            setMediaItem(MediaItem.fromUri(Uri.parse(mediaUri)))
+            volume = if (s.startMuted) 0f else 1f
+            setPlaybackSpeed(s.defaultSpeed)
+            addListener(object : Player.Listener {
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    isPlayingState.value = isPlaying
+                }
+
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    if (videoSize.width > 0 && videoSize.height > 0) {
+                        var ratio = (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) / videoSize.height.toFloat()
+                        if (stereoTypeState.value == StereoType.SBS && ratio > 2.4f) ratio *= 0.5f
+                        videoAspectState.floatValue = ratio.coerceIn(0.6f, 2.8f)
+                        syncRendererConfig()
+                    }
+                }
+            })
+            prepare()
+            if (startPositionMs > 0L && s.resumePlayback) seekTo(startPositionMs)
+            pendingVideoSurface?.let { setVideoSurface(it) }
+            playWhenReady = true
+        }
+        player = exo
     }
 
-    override fun onPause() {
-        super.onPause()
-        sensorManager.unregisterListener(this)
-        glView?.onPause()
-        persistState()
+    private fun syncRendererConfig() {
+        val base = currentSettings.value.copy(
+            environment = envState.value,
+            screenZoomPercent = zoomState.value,
+            screenDistanceCm = distanceCmState.value,
+            screenCurvature = curveState.value,
+            anaglyphEnabled = anaglyphState.value
+        )
+        renderer?.config = VrRenderConfig(
+            settings = base,
+            screenType = screenTypeState.value,
+            stereoType = stereoTypeState.value,
+            projection = base.defaultProjection,
+            aspectMode = aspectState.value,
+            eyeSwap = eyeSwapState.value,
+            splitStereo = splitStereoState.value,
+            anaglyph = anaglyphState.value,
+            videoAspect = videoAspectState.floatValue,
+            browserMode = false
+        )
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        sensorManager.unregisterListener(this)
-        persistState()
-        player.release()
-        renderer.release()
-        videoSurface?.release()
+    private fun handleGlTouch(ev: MotionEvent): Boolean {
+        gestureDetector?.onTouchEvent(ev)
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                lastTouchX = ev.x
+                lastTouchY = ev.y
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = ev.x - lastTouchX
+                val dy = ev.y - lastTouchY
+                lastTouchX = ev.x
+                lastTouchY = ev.y
+                renderer?.addTouchDrag(dx * 0.16f, dy * 0.12f)
+            }
+        }
+        return true
+    }
+
+    private fun runAction(action: TapAction) {
+        when (action) {
+            TapAction.RECENTER -> {
+                renderer?.recenter()
+                Toast.makeText(this, "Visão centralizada", Toast.LENGTH_SHORT).show()
+            }
+            TapAction.PLAY_PAUSE -> player?.let { if (it.isPlaying) it.pause() else it.play() }
+            TapAction.MENU -> hudVisibleState.value = !hudVisibleState.value
+            TapAction.NONE -> Unit
+        }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_SPACE || keyCode == KeyEvent.KEYCODE_HEADSETHOOK) {
+            player?.let { if (it.isPlaying) it.pause() else it.play() }
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
-        if (event?.sensor?.type != Sensor.TYPE_ROTATION_VECTOR || !gyroEnabled) return
+        if (event?.sensor == null) return
         SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
-        SensorManager.remapCoordinateSystem(rotMatrix, SensorManager.AXIS_Y, SensorManager.AXIS_MINUS_X, remapped)
-        SensorManager.getOrientation(remapped, euler)
-        renderer.updateSensorEuler(
-            Math.toDegrees(euler[0].toDouble()).toFloat(),
-            Math.toDegrees(euler[1].toDouble()).toFloat(),
-            Math.toDegrees(euler[2].toDouble()).toFloat()
-        )
+        val rotation = display?.rotation ?: Surface.ROTATION_90
+        when (rotation) {
+            Surface.ROTATION_90 -> SensorManager.remapCoordinateSystem(rotMatrix, SensorManager.AXIS_Z, SensorManager.AXIS_MINUS_X, remappedMatrix)
+            Surface.ROTATION_270 -> SensorManager.remapCoordinateSystem(rotMatrix, SensorManager.AXIS_MINUS_Z, SensorManager.AXIS_X, remappedMatrix)
+            else -> System.arraycopy(rotMatrix, 0, remappedMatrix, 0, 9)
+        }
+        SensorManager.getOrientation(remappedMatrix, orientationAngles)
+        val yaw = Math.toDegrees(orientationAngles[0].toDouble()).toFloat()
+        val pitch = Math.toDegrees(orientationAngles[1].toDouble()).toFloat()
+        val roll = Math.toDegrees(orientationAngles[2].toDouble()).toFloat()
+        renderer?.setHeadAngles(yaw, pitch, roll)
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
-    private fun registerSensors() {
-        sensorManager.unregisterListener(this)
-        if (gyroEnabled && rotationSensor != null) {
-            sensorManager.registerListener(this, rotationSensor, SensorManager.SENSOR_DELAY_GAME)
+    override fun onResume() {
+        super.onResume()
+        glSurfaceView?.onResume()
+        rotationSensor?.let { sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
+    }
+
+    override fun onPause() {
+        rotationSensor?.let { sensorManager?.unregisterListener(this, it) }
+        glSurfaceView?.onPause()
+        player?.pause()
+        super.onPause()
+    }
+
+    private fun saveAndFinish() {
+        val pos = player?.currentPosition ?: 0L
+        val app = application as PlayerVrzApp
+        lifecycleScope.launch {
+            if (mediaUri.isNotBlank()) {
+                app.store.saveLastPlayed(LastPlayedMedia(mediaUri, mediaTitle, pos, screenTypeState.value, stereoTypeState.value))
+            }
+            finish()
         }
     }
 
-    private fun persistState() {
-        if (mediaUri.isBlank()) return
-        val app = application as PlayerVrzApp
-        val pos = player.currentPosition.coerceAtLeast(0L)
-        lifecycleScope.launch {
-            app.store.saveLastPlayed(
-                LastPlayedMedia(mediaUri, mediaTitle, pos, screenTypeState.value, stereoTypeState.value)
-            )
-            app.store.rememberMediaFormat(mediaUri, screenTypeState.value, stereoTypeState.value, eyeSwapState.value)
-        }
+    override fun onDestroy() {
+        player?.release()
+        player = null
+        pendingVideoSurface?.release()
+        pendingVideoSurface = null
+        super.onDestroy()
     }
 
     private fun hideSystemBars() {
@@ -340,208 +627,77 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
     }
 
     companion object {
-        const val EXTRA_URI = "extra_uri"
-        const val EXTRA_TITLE = "extra_title"
-        const val EXTRA_POS_MS = "extra_pos_ms"
-        const val EXTRA_SCREEN = "extra_screen"
-        const val EXTRA_STEREO = "extra_stereo"
-        const val EXTRA_VR_SPLIT = "extra_vr_split"
+        private const val EXTRA_URI = "vr_uri"
+        private const val EXTRA_TITLE = "vr_title"
+        private const val EXTRA_POS_MS = "vr_pos_ms"
+        private const val EXTRA_SCREEN = "vr_screen"
+        private const val EXTRA_STEREO = "vr_stereo"
+        private const val EXTRA_SPLIT = "vr_split"
 
         fun createIntent(
             context: Context,
             uri: String,
             title: String,
-            posMs: Long = 0L,
-            screen: ScreenType? = null,
-            stereo: StereoType? = null,
+            positionMs: Long = 0L,
+            screenType: ScreenType? = null,
+            stereoType: StereoType? = null,
             vrSplit: Boolean = true
         ): Intent = Intent(context, VrPlayerActivity::class.java).apply {
             putExtra(EXTRA_URI, uri)
             putExtra(EXTRA_TITLE, title)
-            putExtra(EXTRA_POS_MS, posMs)
-            screen?.let { putExtra(EXTRA_SCREEN, it.key) }
-            stereo?.let { putExtra(EXTRA_STEREO, it.key) }
-            putExtra(EXTRA_VR_SPLIT, vrSplit)
+            putExtra(EXTRA_POS_MS, positionMs)
+            screenType?.let { putExtra(EXTRA_SCREEN, it.key) }
+            stereoType?.let { putExtra(EXTRA_STEREO, it.key) }
+            putExtra(EXTRA_SPLIT, vrSplit)
         }
     }
 }
 
 @Composable
-private fun VrHudOverlay(
-    title: String,
-    screenType: ScreenType,
-    stereoType: StereoType,
-    eyeSwap: Boolean,
-    anaglyph: Boolean,
-    vrSplit: Boolean,
-    showCrosshair: Boolean,
-    isPlaying: Boolean,
-    posMs: Long,
-    durMs: Long,
-    speed: Float,
-    skipSec: Int,
-    autoHideSec: Int,
-    onBack: () -> Unit,
-    onTogglePlay: () -> Unit,
-    onSeekBy: (Long) -> Unit,
-    onSeekTo: (Long) -> Unit,
-    onSelectScreen: (ScreenType) -> Unit,
-    onSelectStereo: (StereoType) -> Unit,
-    onToggleEyeSwap: () -> Unit,
-    onToggleAnaglyph: () -> Unit,
-    onToggleSplit: () -> Unit,
-    onRecenter: () -> Unit,
-    onCycleSpeed: () -> Unit,
-    onDoubleTap: () -> Unit,
-    onDrag: (Float, Float) -> Unit,
-    glFactory: (Context) -> GLSurfaceView
-) {
-    var visible by remember { mutableStateOf(true) }
-    var locked by remember { mutableStateOf(false) }
-
-    LaunchedEffect(visible, isPlaying, locked, autoHideSec) {
-        if (visible && isPlaying && !locked) {
-            delay((autoHideSec.coerceIn(2, 15) * 1000L))
-            visible = false
-        }
+private fun QuickCycleChip(label: String, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = VrzSurface2,
+        border = BorderStroke(1.dp, VrzOutline),
+        modifier = Modifier.clickable { onClick() }
+    ) {
+        Text(label, color = VrzText, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp))
     }
+}
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        AndroidView(
-            factory = glFactory,
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = { visible = !visible },
-                        onDoubleTap = { onDoubleTap() }
-                    )
-                }
-                .pointerInput(Unit) {
-                    detectDragGestures { change, drag ->
-                        change.consume()
-                        onDrag(drag.x, drag.y)
-                    }
-                }
-        )
-
-        if (vrSplit && !anaglyph) {
-            Box(
-                Modifier.align(Alignment.Center).width(1.dp).fillMaxSize()
-                    .background(Color.White.copy(alpha = 0.25f))
-            )
-        }
-
-        if (showCrosshair && !visible) {
-            Box(
-                Modifier.align(Alignment.Center).size(6.dp)
-                    .background(Color.White.copy(alpha = 0.55f), CircleShape)
-            )
-        }
-
-        AnimatedVisibility(visible = visible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
-            Box(
-                Modifier.fillMaxSize()
-                    .background(Brush.verticalGradient(listOf(Color.Black.copy(0.75f), Color.Transparent, Color.Black.copy(0.84f))))
-                    .padding(horizontal = 18.dp, vertical = 12.dp)
-            ) {
-                Row(
-                    Modifier.align(Alignment.TopCenter).fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Voltar", tint = Color.White)
-                        }
-                        Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onToggleEyeSwap) {
-                            Icon(Icons.Rounded.SwapHoriz, contentDescription = "Inverter olhos", tint = if (eyeSwap) VrzAccent2 else Color.White)
-                        }
-                        IconButton(onClick = onRecenter) {
-                            Icon(Icons.Rounded.CenterFocusStrong, contentDescription = "Recentralizar", tint = VrzAccent)
-                        }
-                        IconButton(onClick = onToggleSplit) {
-                            Icon(Icons.Rounded.ViewInAr, contentDescription = "Dividir VR", tint = if (vrSplit && !anaglyph) VrzAccent else Color.White.copy(0.7f))
-                        }
-                        IconButton(onClick = { locked = !locked }) {
-                            Icon(if (locked) Icons.Rounded.Lock else Icons.Rounded.LockOpen, contentDescription = "Travar HUD", tint = if (locked) VrzAccent else Color.White)
-                        }
-                    }
-                }
-
-                if (!locked) {
-                    Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            ScreenType.entries.forEach { mode ->
-                                FilterChip(
-                                    selected = screenType == mode,
-                                    onClick = { onSelectScreen(mode) },
-                                    label = { Text(mode.shortLabel, fontSize = 11.sp) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = VrzAccent, selectedLabelColor = Color(0xFF08122A),
-                                        containerColor = VrzSurface.copy(alpha = 0.88f), labelColor = Color.White
-                                    )
-                                )
-                            }
-                            StereoType.entries.forEach { st ->
-                                FilterChip(
-                                    selected = stereoType == st,
-                                    onClick = { onSelectStereo(st) },
-                                    label = { Text(st.shortLabel, fontSize = 11.sp) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = VrzAccent2, selectedLabelColor = Color(0xFF1A0F33),
-                                        containerColor = VrzSurface.copy(alpha = 0.88f), labelColor = Color.White
-                                    )
-                                )
-                            }
-                            FilterChip(
-                                selected = anaglyph,
-                                onClick = onToggleAnaglyph,
-                                label = { Text("3D R/C", fontSize = 11.sp) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = Color(0xFF73EB8C), selectedLabelColor = Color.Black,
-                                    containerColor = VrzSurface.copy(alpha = 0.88f), labelColor = Color.White
-                                )
-                            )
-                        }
-
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Text(formatDurationMs(posMs), color = Color.White, fontSize = 12.sp)
-                            Slider(
-                                value = if (durMs > 0L) posMs.toFloat() / durMs.toFloat() else 0f,
-                                onValueChange = { onSeekTo((it * durMs).toLong()) },
-                                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                                colors = SliderDefaults.colors(thumbColor = VrzAccent, activeTrackColor = VrzAccent)
-                            )
-                            Text(formatDurationMs(durMs), color = Color.White.copy(0.75f), fontSize = 12.sp)
-                        }
-
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                            TextButton(onClick = onCycleSpeed) { Text("${speed}x", color = VrzAccent, fontWeight = FontWeight.SemiBold) }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                IconButton(onClick = { onSeekBy(-skipSec * 1000L) }) {
-                                    Icon(Icons.Rounded.Replay10, contentDescription = "-${skipSec}s", tint = Color.White, modifier = Modifier.size(28.dp))
-                                }
-                                Surface(onClick = onTogglePlay, shape = CircleShape, color = VrzAccent) {
-                                    Icon(
-                                        if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = "Play/Pause",
-                                        tint = Color(0xFF08122A),
-                                        modifier = Modifier.padding(10.dp).size(28.dp)
-                                    )
-                                }
-                                IconButton(onClick = { onSeekBy(skipSec * 1000L) }) {
-                                    Icon(Icons.Rounded.Forward10, contentDescription = "+${skipSec}s", tint = Color.White, modifier = Modifier.size(28.dp))
-                                }
-                            }
-                            Spacer(Modifier.width(52.dp))
-                        }
-                    }
-                }
+@Composable
+private fun VrQuickTuningPanel(
+    zoom: Int,
+    distCm: Int,
+    curve: Int,
+    anaglyph: Boolean,
+    accent: Color,
+    onZoom: (Int) -> Unit,
+    onDist: (Int) -> Unit,
+    onCurve: (Int) -> Unit,
+    onToggleAnaglyph: () -> Unit,
+    onSaveMemory: () -> Unit
+) {
+    Surface(shape = RoundedCornerShape(12.dp), color = VrzSurface2, border = BorderStroke(1.dp, VrzOutline), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                CompactSlider("Zoom $zoom%", zoom.toFloat(), 50f..250f, accent, Modifier.weight(1f)) { onZoom(it.toInt()) }
+                CompactSlider("Dist %.1fm".format(distCm / 100f), distCm.toFloat(), 250f..800f, accent, Modifier.weight(1f)) { onDist(it.toInt()) }
+                CompactSlider("Curva ${curve}°", curve.toFloat(), -120f..120f, accent, Modifier.weight(1f)) { onCurve(it.toInt()) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                QuickCycleChip(if (anaglyph) "Anaglifo: ON" else "Anaglifo: OFF", onToggleAnaglyph)
+                QuickCycleChip("Memorizar formato", onSaveMemory)
+                Spacer(Modifier.width(4.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun CompactSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, accent: Color, modifier: Modifier, onChange: (Float) -> Unit) {
+    Column(modifier) {
+        Text(label, color = VrzTextDim, fontSize = 10.sp)
+        Slider(value = value.coerceIn(range.start, range.endInclusive), onValueChange = onChange, valueRange = range, colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent))
     }
 }

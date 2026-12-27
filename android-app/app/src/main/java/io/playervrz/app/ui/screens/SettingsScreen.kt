@@ -45,6 +45,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Intent
+import androidx.compose.ui.platform.LocalContext
+import io.playervrz.app.data.AdBlockLevel
 import io.playervrz.app.data.AspectMode
 import io.playervrz.app.data.AudioDownmix
 import io.playervrz.app.data.ControllerProfile
@@ -72,6 +75,7 @@ fun SettingsScreen(
     onClearHistory: () -> Unit,
     onLockNow: () -> Unit
 ) {
+    val context = LocalContext.current
     val accent = MaterialTheme.colorScheme.primary
     var search by remember { mutableStateOf("") }
     var pinInput by remember { mutableStateOf("") }
@@ -215,12 +219,31 @@ fun SettingsScreen(
             }
         }
 
-        if (matches("privacidade", "pin", "biometria", "bloqueio", "sessão", "navegador", "download", "histórico")) {
+        if (matches("privacidade", "pin", "biometria", "bloqueio", "sessão", "navegador", "browser", "adblock", "popup", "anúncio", "download", "histórico")) {
             item {
-                SettingsCard("Privacidade, Navegador e Bloqueio") {
-                    SetToggle("Sessão privada (tema violeta, sem histórico)", settings.privateSession) { onSaveSettings(settings.copy(privateSession = it)) }
+                SettingsCard("Navegador, Bloqueador e Privacidade") {
+                    Text("Nível do escudo anti-anúncios", color = VrzTextDim, fontSize = 12.sp)
+                    ChipStrip(AdBlockLevel.entries, settings.adBlockLevel, { it.label }) { onSaveSettings(settings.copy(adBlockLevel = it)) }
+                    Text(settings.adBlockLevel.summary, color = VrzTextDim, fontSize = 11.sp)
+                    SetToggle("Perguntar antes de abrir nova página / popup", settings.browserConfirmNewPage) { onSaveSettings(settings.copy(browserConfirmNewPage = it)) }
+                    SetToggle("Avisar quando redirecionamento for bloqueado", settings.browserRedirectNotice) { onSaveSettings(settings.copy(browserRedirectNotice = it)) }
+                    SetToggle("Detectar vídeos sem dar play", settings.browserFindWithoutPlay) { onSaveSettings(settings.copy(browserFindWithoutPlay = it)) }
+                    SetToggle("Modo computador (Desktop) por padrão", settings.browserDesktopDefault) { onSaveSettings(settings.copy(browserDesktopDefault = it)) }
+                    SetToggle("Escurecer páginas automaticamente", settings.browserDarkenPages) { onSaveSettings(settings.copy(browserDarkenPages = it)) }
                     SetToggle("Limpar dados do navegador ao sair", settings.browserClearOnExit) { onSaveSettings(settings.copy(browserClearOnExit = it)) }
                     SetSlider("Zoom de texto do navegador", "${settings.browserTextZoom}%", settings.browserTextZoom.toFloat(), 50f..250f) { onSaveSettings(settings.copy(browserTextZoom = it.toInt())) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { context.startActivity(Intent(context, io.playervrz.app.web.BrowserDataActivity::class.java)) },
+                            border = BorderStroke(1.dp, VrzOutline)
+                        ) { Text("Dados de sites", color = VrzText, fontSize = 12.sp) }
+                        OutlinedButton(
+                            onClick = { context.startActivity(io.playervrz.app.web.VrBrowserActivity.createIntent(context, null)) },
+                            border = BorderStroke(1.dp, accent)
+                        ) { Text("Abrir Navegador VR", color = accent, fontSize = 12.sp) }
+                    }
+                    HorizontalDivider(color = VrzOutline)
+                    SetToggle("Sessão privada (tema violeta, sem histórico)", settings.privateSession) { onSaveSettings(settings.copy(privateSession = it)) }
                     Text("Limite de downloads offline", color = VrzTextDim, fontSize = 12.sp)
                     ChipStrip(listOf(0, 5, 10, 25, 50, 100), settings.downloadQuotaGb, { if (it == 0) "Ilimitado" else "${it} GB" }) { onSaveSettings(settings.copy(downloadQuotaGb = it)) }
                     HorizontalDivider(color = VrzOutline)

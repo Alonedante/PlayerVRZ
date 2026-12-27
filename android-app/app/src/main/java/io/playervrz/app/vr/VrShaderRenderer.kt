@@ -8,487 +8,520 @@ import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import io.playervrz.app.data.AspectMode
 import io.playervrz.app.data.PlayerVrzSettings
+import io.playervrz.app.data.ProjectionKind
 import io.playervrz.app.data.ScreenType
 import io.playervrz.app.data.StereoType
+import io.playervrz.app.data.VrEnvironment
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
-import java.nio.ShortBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
-import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.sin
-import kotlin.math.tan
 
+data class VrRenderConfig(
+    val settings: PlayerVrzSettings = PlayerVrzSettings(),
+    val screenType: ScreenType = ScreenType.DOME_180,
+    val stereoType: StereoType = StereoType.SBS,
+    val projection: ProjectionKind = ProjectionKind.NORMAL,
+    val aspectMode: AspectMode = AspectMode.SOURCE,
+    val eyeSwap: Boolean = false,
+    val splitStereo: Boolean = true,
+    val anaglyph: Boolean = false,
+    val videoAspect: Float = 16f / 9f,
+    val browserMode: Boolean = false,
+    val browserCenterY: Float = 0f,
+    val browserWidthM: Float = 6.2f,
+    val browserDistanceM: Float = 4.6f,
+    val browserCurveDeg: Float = 28f,
+    val gazeProgress: Float = 0f, // 0..1 fuse ring progress
+    val showGazeOnHit: Boolean = false
+)
+
+/**
+ * True Two-Pass Stereoscopic OpenGL ES 2.0 VR Renderer:
+ * Pass 1: Renders procedural 3D architectural room (with Film Light bounce) + 3D curved/dome/sphere/EAC video or live WebView panel into FBO(s).
+ * Pass 2: Applies Cardboard Brown-Conrady K1/K2/K3 radial barrel distortion, RGB chromatic aberration,
+ *         per-eye window/scale/shift, soft vignette, OR red/cyan Anaglyph compositing, OR crisp 3D Magic Window!
+ */
 class VrShaderRenderer(
-    private val onSurfaceReady: (SurfaceTexture) -> Unit
+    private val onSurfaceTextureReady: (SurfaceTexture) -> Unit
 ) : GLSurfaceView.Renderer, SurfaceTexture.OnFrameAvailableListener {
 
-    @Volatile var screenType: ScreenType = ScreenType.DOME_180
-    @Volatile var stereoType: StereoType = StereoType.SBS
-    @Volatile var aspectMode: AspectMode = AspectMode.SOURCE
-    @Volatile var eyeSwap: Boolean = false
-    @Volatile var vrSplitEnabled: Boolean = true
-    @Volatile var anaglyphEnabled: Boolean = false
-    @Volatile var anaglyphByColour: Boolean = true
+    @Volatile var config: VrRenderConfig = VrRenderConfig()
+        set(value) {
+            val needScreen = value.screenType != field.screenType ||
+                value.settings.screenDistanceCm != field.settings.screenDistanceCm ||
+                value.settings.screenZoomPercent != field.settings.screenZoomPercent ||
+                value.settings.screenCurvature != field.settings.screenCurvature ||
+                value.settings.customPanoDeg != field.settings.customPanoDeg ||
+                abs(value.videoAspect - field.videoAspect) > 0.02f ||
+                value.browserMode != field.browserMode ||
+                value.browserWidthM != field.browserWidthM ||
+                value.browserDistanceM != field.browserDistanceM ||
+                value.browserCurveDeg != field.browserCurveDeg ||
+                value.browserCenterY != field.browserCenterY
+            val needRoom = value.settings.environment != field.settings.environment
+            field = value
+            if (needScreen) screenDirty = true
+            if (needRoom) roomDirty = true
+        }
 
-    // Screen parameters
-    @Volatile var screenZoomPercent: Int = 100
-    @Volatile var screenDistanceCm: Int = 495
-    @Volatile var screenCurvature: Int = 0
-    @Volatile var customPanoDeg: Int = 190
-    @Volatile var backgroundHex: String = "#000000"
+    @Volatile private var screenDirty = true
+    @Volatile private var roomDirty = true
 
-    // Manual Lens & Optics (Brown-Conrady K1/K2/K3)
-    @Volatile var lensDistortionEnabled: Boolean = true
-    @Volatile var chromaticAberration: Int = 0
-    @Volatile var lensSoftEdge: Boolean = false
-    @Volatile var eyeWindowPercent: Int = 100
-    @Volatile var eyeScalePercent: Int = 100
-    @Volatile var eyeShiftPercent: Int = 0
-    @Volatile var lensSpacingMm: Int = 64
-    @Volatile var lensFovDeg: Int = 70
-    @Volatile var fovPerSide: Boolean = false
-    @Volatile var fovOuter: Int = 70
-    @Volatile var fovInner: Int = 70
-    @Volatile var fovBottom: Int = 70
-    @Volatile var fovTop: Int = 70
-    @Volatile var k1Milli: Int = 340
-    @Volatile var k2Milli: Int = 550
-    @Volatile var k3Milli: Int = 0
+    @Volatile private var frameAvailable = false
+    private val texMatrix = FloatArray(16)
+    private var surfaceTexture: SurfaceTexture? = null
+    private var oesTexId = 0
 
-    // Tracking & stability
-    @Volatile var trackingSmoothing: Int = 40
-    @Volatile var posePredictionMs: Int = 30
-    @Volatile var idleDriftCorrection: Boolean = true
+    // Programs
+    private var roomProgram = 0
+    private var screenProgram = 0
+    private var lensProgram = 0
+    private var reticleProgram = 0
 
-    @Volatile private var touchYaw = 0f
-    @Volatile private var touchPitch = 0f
-    @Volatile private var targetSensorYaw = 0f
-    @Volatile private var targetSensorPitch = 0f
-    @Volatile private var targetSensorRoll = 0f
+    // Meshes
+    private var screenMesh: GlMesh? = null
+    private var roomMesh: GlMesh? = null
+    private lateinit var quadBuffer: FloatBuffer
+    private lateinit var reticleBuffer: FloatBuffer
+
+    // FBO targets
+    private var fboLeft = 0
+    private var texLeft = 0
+    private var depthLeft = 0
+    private var fboRight = 0
+    private var texRight = 0
+    private var depthRight = 0
+    private var fboW = 0
+    private var fboH = 0
+
+    private var viewW = 1920
+    private var viewH = 1080
+
+    // Head tracking & smooth orientation
+    @Volatile private var targetYawDeg = 0f
+    @Volatile private var targetPitchDeg = 0f
+    @Volatile private var targetRollDeg = 0f
+    @Volatile private var touchYawDeg = 0f
+    @Volatile private var touchPitchDeg = 0f
+    @Volatile private var yawOffsetDeg = 0f
+    @Volatile private var prevTargetYaw = 0f
+    @Volatile private var prevTargetPitch = 0f
+
     private var smoothYaw = 0f
     private var smoothPitch = 0f
     private var smoothRoll = 0f
-    private var prevYaw = 0f
-    private var prevPitch = 0f
-    private var recenterYawOffset = 0f
 
-    private var surfaceTexture: SurfaceTexture? = null
-    private var textureId = 0
-    private var frameAvailable = false
-    private val frameLock = Any()
-
-    private var programId = 0
-    private var aPosition = 0
-    private var aTexCoord = 0
-    private var uMvp = 0
-    private var uTexMatrix = 0
-    private var uUvLeft = 0
-    private var uUvRight = 0
-    private var uK1 = 0
-    private var uK2 = 0
-    private var uK3 = 0
-    private var uDistortionOn = 0
-    private var uChromatic = 0
-    private var uSoftEdge = 0
-    private var uAnaglyph = 0
-    private var uAnaglyphColor = 0
-    private var uEyeIndex = 0
-
-    private val mvpMatrix = FloatArray(16)
     private val projMatrix = FloatArray(16)
     private val viewMatrix = FloatArray(16)
-    private val modelMatrix = FloatArray(16)
-    private val tempMatrix = FloatArray(16)
-    private val texMatrix = FloatArray(16)
+    private val mvpMatrix = FloatArray(16)
 
-    private var viewW = 1
-    private var viewH = 1
+    // Current look direction vector for raycasting in VrBrowserActivity
+    @Volatile private var lookX = 0f
+    @Volatile private var lookY = 0f
+    @Volatile private var lookZ = -1f
 
-    private lateinit var mesh180: Mesh
-    private lateinit var mesh220: Mesh
-    private lateinit var mesh270: Mesh
-    private lateinit var mesh360: Mesh
-    private lateinit var meshFlat: Mesh
-    private lateinit var meshCurvedPos: Mesh
-    private lateinit var meshCurvedNeg: Mesh
-    private var meshCustom: Mesh? = null
-    private var lastCustomDeg = -1
-
-    private class Mesh(
-        val vBuf: FloatBuffer,
-        val tBuf: FloatBuffer,
-        val iBuf: ShortBuffer,
-        val count: Int
-    )
-
-    fun applySettings(s: PlayerVrzSettings) {
-        aspectMode = s.defaultAspect
-        eyeSwap = s.eyeSwap
-        anaglyphEnabled = s.anaglyphEnabled
-        anaglyphByColour = s.anaglyphByColour
-        screenZoomPercent = s.screenZoomPercent
-        screenDistanceCm = s.screenDistanceCm
-        screenCurvature = s.screenCurvature
-        customPanoDeg = s.customPanoDeg
-        backgroundHex = s.backgroundPreset.hex
-        lensDistortionEnabled = s.lensDistortionEnabled
-        chromaticAberration = s.chromaticAberration
-        lensSoftEdge = s.lensSoftEdge
-        eyeWindowPercent = s.eyeWindowPercent
-        eyeScalePercent = s.eyeScalePercent
-        eyeShiftPercent = s.eyeShiftPercent
-        lensSpacingMm = s.lensSpacingMm
-        lensFovDeg = s.lensFovDeg
-        fovPerSide = s.lensFovPerSide
-        fovOuter = s.lensFovOuter
-        fovInner = s.lensFovInner
-        fovBottom = s.lensFovBottom
-        fovTop = s.lensFovTop
-        k1Milli = s.lensK1Milli
-        k2Milli = s.lensK2Milli
-        k3Milli = s.lensK3Milli
-        trackingSmoothing = s.trackingSmoothing
-        posePredictionMs = s.posePredictionMs
-        idleDriftCorrection = s.idleDriftCorrection
-    }
-
-    fun updateSensorEuler(yaw: Float, pitch: Float, roll: Float) {
-        targetSensorYaw = yaw
-        targetSensorPitch = pitch.coerceIn(-85f, 85f)
-        targetSensorRoll = roll
-    }
-
-    fun addTouchDelta(dxDeg: Float, dyDeg: Float) {
-        touchYaw += dxDeg
-        touchPitch = (touchPitch + dyDeg).coerceIn(-80f, 80f)
-    }
-
-    fun recenter() {
-        recenterYawOffset = smoothYaw + touchYaw
-        touchPitch = 0f
-    }
-
-    override fun onFrameAvailable(st: SurfaceTexture?) {
-        synchronized(frameLock) { frameAvailable = true }
-    }
-
-    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+    override fun onSurfaceCreated(gl: GL10?, configEgl: EGLConfig?) {
         GLES20.glEnable(GLES20.GL_DEPTH_TEST)
-        programId = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER)
-        aPosition = GLES20.glGetAttribLocation(programId, "aPosition")
-        aTexCoord = GLES20.glGetAttribLocation(programId, "aTexCoord")
-        uMvp = GLES20.glGetUniformLocation(programId, "uMvpMatrix")
-        uTexMatrix = GLES20.glGetUniformLocation(programId, "uTexMatrix")
-        uUvLeft = GLES20.glGetUniformLocation(programId, "uUvLeft")
-        uUvRight = GLES20.glGetUniformLocation(programId, "uUvRight")
-        uK1 = GLES20.glGetUniformLocation(programId, "uK1")
-        uK2 = GLES20.glGetUniformLocation(programId, "uK2")
-        uK3 = GLES20.glGetUniformLocation(programId, "uK3")
-        uDistortionOn = GLES20.glGetUniformLocation(programId, "uDistortionOn")
-        uChromatic = GLES20.glGetUniformLocation(programId, "uChromatic")
-        uSoftEdge = GLES20.glGetUniformLocation(programId, "uSoftEdge")
-        uAnaglyph = GLES20.glGetUniformLocation(programId, "uAnaglyph")
-        uAnaglyphColor = GLES20.glGetUniformLocation(programId, "uAnaglyphColor")
-        uEyeIndex = GLES20.glGetUniformLocation(programId, "uEyeIndex")
-
-        mesh180 = buildDomeMesh(24f, 32, 48, 180f)
-        mesh220 = buildDomeMesh(24f, 32, 56, 220f)
-        mesh270 = buildDomeMesh(24f, 32, 64, 270f)
-        mesh360 = buildDomeMesh(24f, 36, 72, 360f)
-        meshFlat = buildFlatMesh(9.6f, 5.4f)
-        meshCurvedPos = buildCurvedMesh(8.5f, 74f, 5.4f, 36)
-        meshCurvedNeg = buildCurvedMesh(-8.5f, 74f, 5.4f, 36)
-
-        textureId = createExternalOesTexture()
+        GLES20.glDepthFunc(GLES20.GL_LEQUAL)
         Matrix.setIdentityM(texMatrix, 0)
-        surfaceTexture = SurfaceTexture(textureId).also { st ->
-            st.setOnFrameAvailableListener(this)
-            onSurfaceReady(st)
+
+        quadBuffer = makeFloatBuffer(floatArrayOf(
+            -1f, -1f, 0f, 0f,
+             1f, -1f, 1f, 0f,
+            -1f,  1f, 0f, 1f,
+             1f,  1f, 1f, 1f
+        ))
+        reticleBuffer = buildReticleVertices()
+
+        oesTexId = createOesTexture()
+        surfaceTexture = SurfaceTexture(oesTexId).apply {
+            setOnFrameAvailableListener(this@VrShaderRenderer)
         }
+        onSurfaceTextureReady(surfaceTexture!!)
+
+        roomProgram = linkProgram(ROOM_VS, ROOM_FS)
+        screenProgram = linkProgram(SCREEN_VS, SCREEN_FS)
+        lensProgram = linkProgram(LENS_VS, LENS_FS)
+        reticleProgram = linkProgram(RETICLE_VS, RETICLE_FS)
+
+        screenDirty = true
+        roomDirty = true
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
-        viewW = width.coerceAtLeast(1)
-        viewH = height.coerceAtLeast(1)
+        viewW = max(1, width)
+        viewH = max(1, height)
+        GLES20.glViewport(0, 0, viewW, viewH)
+        recreateFbosIfNeeded()
+    }
+
+    private fun recreateFbosIfNeeded() {
+        val scale = config.settings.pictureQuality.fboScale.coerceIn(0.6f, 1.3f)
+        val wantW = ((viewW / 2) * scale).toInt().coerceIn(512, 1600)
+        val wantH = (viewH * scale).toInt().coerceIn(512, 1600)
+        if (wantW == fboW && wantH == fboH && fboLeft != 0 && fboRight != 0) return
+
+        deleteFbos()
+        val left = createFbo(wantW, wantH)
+        val right = createFbo(wantW, wantH)
+        fboLeft = left[0]; texLeft = left[1]; depthLeft = left[2]
+        fboRight = right[0]; texRight = right[1]; depthRight = right[2]
+        fboW = wantW; fboH = wantH
+    }
+
+    private fun createFbo(w: Int, h: Int): IntArray {
+        val fbos = IntArray(1)
+        val texs = IntArray(1)
+        val rbos = IntArray(1)
+        GLES20.glGenFramebuffers(1, fbos, 0)
+        GLES20.glGenTextures(1, texs, 0)
+        GLES20.glGenRenderbuffers(1, rbos, 0)
+
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texs[0])
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+        GLES20.glBindRenderbuffer(GLES20.GL_RENDERBUFFER, rbos[0])
+        GLES20.glRenderbufferStorage(GLES20.GL_RENDERBUFFER, GLES20.GL_DEPTH_COMPONENT16, w, h)
+
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbos[0])
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, texs[0], 0)
+        GLES20.glFramebufferRenderbuffer(GLES20.GL_FRAMEBUFFER, GLES20.GL_DEPTH_ATTACHMENT, GLES20.GL_RENDERBUFFER, rbos[0])
+
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        return intArrayOf(fbos[0], texs[0], rbos[0])
+    }
+
+    private fun deleteFbos() {
+        if (fboLeft != 0) GLES20.glDeleteFramebuffers(1, intArrayOf(fboLeft), 0)
+        if (fboRight != 0) GLES20.glDeleteFramebuffers(1, intArrayOf(fboRight), 0)
+        if (texLeft != 0) GLES20.glDeleteTextures(1, intArrayOf(texLeft), 0)
+        if (texRight != 0) GLES20.glDeleteTextures(1, intArrayOf(texRight), 0)
+        if (depthLeft != 0) GLES20.glDeleteRenderbuffers(1, intArrayOf(depthLeft), 0)
+        if (depthRight != 0) GLES20.glDeleteRenderbuffers(1, intArrayOf(depthRight), 0)
+        fboLeft = 0; fboRight = 0; texLeft = 0; texRight = 0; depthLeft = 0; depthRight = 0
     }
 
     override fun onDrawFrame(gl: GL10?) {
-        synchronized(frameLock) {
-            if (frameAvailable) {
-                surfaceTexture?.updateTexImage()
-                surfaceTexture?.getTransformMatrix(texMatrix)
-                frameAvailable = false
-            }
+        val cfg = config
+        val s = cfg.settings
+
+        if (frameAvailable) {
+            surfaceTexture?.updateTexImage()
+            surfaceTexture?.getTransformMatrix(texMatrix)
+            frameAvailable = false
         }
 
-        // Apply head-tracking smoothing & velocity pose prediction
-        val alpha = (1.0f - (trackingSmoothing.coerceIn(0, 100) / 115f)).coerceIn(0.1f, 1.0f)
-        val rawDy = angleDelta(targetSensorYaw, prevYaw)
-        val rawDp = targetSensorPitch - prevPitch
-        val driftGate = if (idleDriftCorrection && kotlin.math.abs(rawDy) < 0.04f && kotlin.math.abs(rawDp) < 0.04f) 0f else 1f
-        val predScale = (posePredictionMs / 100f) * driftGate
-        smoothYaw += angleDelta(targetSensorYaw + rawDy * predScale, smoothYaw) * alpha
-        smoothPitch += ((targetSensorPitch + rawDp * predScale) - smoothPitch) * alpha
-        smoothRoll += (targetSensorRoll - smoothRoll) * alpha
-        prevYaw = targetSensorYaw
-        prevPitch = targetSensorPitch
-
-        val bgColor = runCatching { Color.parseColor(backgroundHex) }.getOrDefault(Color.BLACK)
-        GLES20.glClearColor(
-            Color.red(bgColor) / 255f,
-            Color.green(bgColor) / 255f,
-            Color.blue(bgColor) / 255f,
-            1f
-        )
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
-        GLES20.glUseProgram(programId)
-
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
-        GLES20.glUniformMatrix4fv(uTexMatrix, 1, false, texMatrix, 0)
-        GLES20.glUniform1f(uK1, k1Milli / 1000f)
-        GLES20.glUniform1f(uK2, k2Milli / 1000f)
-        GLES20.glUniform1f(uK3, k3Milli / 1000f)
-        GLES20.glUniform1f(uChromatic, chromaticAberration / 1000f)
-        GLES20.glUniform1i(uSoftEdge, if (lensSoftEdge) 1 else 0)
-        GLES20.glUniform1i(uAnaglyph, if (anaglyphEnabled) 1 else 0)
-        GLES20.glUniform1i(uAnaglyphColor, if (anaglyphByColour) 1 else 0)
-
-        // Stereo UV transform (left & right eyes) honoring eyeSwap & half_width/half_height aspect
-        val leftUv = floatArrayOf(1f, 1f, 0f, 0f)
-        val rightUv = floatArrayOf(1f, 1f, 0f, 0f)
-        when {
-            aspectMode == AspectMode.HALF_WIDTH -> {
-                leftUv[0] = 0.5f; rightUv[0] = 0.5f
+        if (screenDirty) {
+            screenMesh = if (cfg.browserMode) {
+                VrRoomGeometry.buildCurvedPanel(
+                    distanceM = cfg.browserDistanceM,
+                    widthM = cfg.browserWidthM,
+                    aspect = cfg.videoAspect,
+                    curvatureDeg = cfg.browserCurveDeg,
+                    cols = 40,
+                    rows = 12,
+                    centerY = cfg.browserCenterY
+                )
+            } else {
+                VrRoomGeometry.buildScreenMesh(
+                    type = cfg.screenType,
+                    distanceM = s.screenDistanceCm / 100f,
+                    zoomPercent = s.screenZoomPercent,
+                    curvatureDeg = s.screenCurvature,
+                    customPanoDeg = s.customPanoDeg,
+                    videoAspect = cfg.videoAspect
+                )
             }
-            aspectMode == AspectMode.HALF_HEIGHT -> {
-                leftUv[1] = 0.5f; rightUv[1] = 0.5f
-            }
-            stereoType == StereoType.SBS -> {
-                if (!eyeSwap) {
-                    leftUv[0] = 0.5f; leftUv[2] = 0.0f
-                    rightUv[0] = 0.5f; rightUv[2] = 0.5f
-                } else {
-                    leftUv[0] = 0.5f; leftUv[2] = 0.5f
-                    rightUv[0] = 0.5f; rightUv[2] = 0.0f
-                }
-            }
-            stereoType == StereoType.TB -> {
-                if (!eyeSwap) {
-                    leftUv[1] = 0.5f; leftUv[3] = 0.0f
-                    rightUv[1] = 0.5f; rightUv[3] = 0.5f
-                } else {
-                    leftUv[1] = 0.5f; leftUv[3] = 0.5f
-                    rightUv[1] = 0.5f; rightUv[3] = 0.0f
-                }
-            }
+            screenDirty = false
         }
-        GLES20.glUniform4fv(uUvLeft, 1, leftUv, 0)
-        GLES20.glUniform4fv(uUvRight, 1, rightUv, 0)
 
-        val mesh = resolveMesh()
-        if (vrSplitEnabled && !anaglyphEnabled) {
-            GLES20.glUniform1i(uDistortionOn, if (lensDistortionEnabled) 1 else 0)
-            val halfW = viewW / 2
-            val windowFrac = (eyeWindowPercent.coerceIn(80, 100)) / 100f
-            val vpW = (halfW * windowFrac).toInt().coerceAtLeast(1)
-            val vpH = (viewH * windowFrac).toInt().coerceAtLeast(1)
-            val vpY = (viewH - vpH) / 2
-            val shiftPx = (halfW * (eyeShiftPercent / 100f)).toInt()
-            val ipdShift = ((lensSpacingMm - 60) / 1000f) * 2.2f
+        if (roomDirty) {
+            roomMesh = VrRoomGeometry.buildRoomMesh(s.environment)
+            roomDirty = false
+        }
 
-            // Left eye viewport
-            GLES20.glViewport((halfW - vpW) / 2 + shiftPx, vpY, vpW, vpH)
-            drawEye(mesh, vpW.toFloat() / vpH.toFloat(), 0, -0.03f - ipdShift)
+        recreateFbosIfNeeded()
+        updateSmoothPose(cfg)
 
-            // Right eye viewport
-            GLES20.glViewport(halfW + (halfW - vpW) / 2 - shiftPx, vpY, vpW, vpH)
-            drawEye(mesh, vpW.toFloat() / vpH.toFloat(), 1, 0.03f + ipdShift)
-        } else {
-            GLES20.glUniform1i(uDistortionOn, 0)
+        val bg = s.backgroundPreset.colorLong.toInt()
+        val bgR = Color.red(bg) / 255f
+        val bgG = Color.green(bg) / 255f
+        val bgB = Color.blue(bg) / 255f
+
+        val needTwoEyes = cfg.splitStereo || cfg.anaglyph
+        val ipdM = if (needTwoEyes) (s.lensSpacingMm / 1000f) * 0.65f else 0f
+
+        if (!needTwoEyes) {
+            // Crisp Magic Window 3D mode (direct render to screen!)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             GLES20.glViewport(0, 0, viewW, viewH)
-            drawEye(mesh, viewW.toFloat() / viewH.toFloat(), 0, 0f)
+            GLES20.glClearColor(bgR, bgG, bgB, 1f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+            val aspect = viewW.toFloat() / max(1, viewH).toFloat()
+            val fov = (s.lensFovDeg.toFloat()).coerceIn(50f, 95f)
+            renderEyeScene(cfg, eyeIndex = 0, eyeOffsetX = 0f, fovDeg = fov, viewportAspect = aspect, drawReticle = cfg.browserMode || cfg.showGazeOnHit)
+            return
         }
-    }
 
-    private fun resolveMesh(): Mesh = when (screenType) {
-        ScreenType.DOME_180 -> mesh180
-        ScreenType.DOME_220 -> mesh220
-        ScreenType.DOME_270 -> mesh270
-        ScreenType.SPHERE_360, ScreenType.EAC_360 -> mesh360
-        ScreenType.CUSTOM -> {
-            val deg = customPanoDeg.coerceIn(60, 360)
-            if (meshCustom == null || lastCustomDeg != deg) {
-                meshCustom = buildDomeMesh(24f, 32, 60, deg.toFloat())
-                lastCustomDeg = deg
-            }
-            meshCustom!!
-        }
-        ScreenType.FLAT -> when {
-            screenCurvature > 15 -> meshCurvedPos
-            screenCurvature < -15 -> meshCurvedNeg
-            else -> meshFlat
-        }
-    }
+        // Pass 1: Left eye -> fboLeft
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboLeft)
+        GLES20.glViewport(0, 0, fboW, fboH)
+        GLES20.glClearColor(bgR, bgG, bgB, 1f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+        val eyeAspect = fboW.toFloat() / max(1, fboH).toFloat()
+        val fovEye = s.lensFovDeg.toFloat().coerceIn(50f, 110f)
+        renderEyeScene(cfg, eyeIndex = 0, eyeOffsetX = -ipdM * 0.5f, fovDeg = fovEye, viewportAspect = eyeAspect, drawReticle = s.showCrosshair || cfg.browserMode)
 
-    private fun drawEye(mesh: Mesh, aspect: Float, eye: Int, eyeShiftX: Float) {
-        val near = 0.1f
-        val far = 60f
-        if (fovPerSide) {
-            val outer = tan(Math.toRadians(fovOuter.coerceIn(30, 110) / 2.0)).toFloat() * near
-            val inner = tan(Math.toRadians(fovInner.coerceIn(30, 110) / 2.0)).toFloat() * near
-            val top = tan(Math.toRadians(fovTop.coerceIn(30, 110) / 2.0)).toFloat() * near
-            val bottom = -tan(Math.toRadians(fovBottom.coerceIn(30, 110) / 2.0)).toFloat() * near
-            val l = if (eye == 0) -outer else -inner
-            val r = if (eye == 0) inner else outer
-            Matrix.frustumM(projMatrix, 0, l, r, bottom, top, near, far)
+        // Pass 1: Right eye -> fboRight
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboRight)
+        GLES20.glViewport(0, 0, fboW, fboH)
+        GLES20.glClearColor(bgR, bgG, bgB, 1f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+        renderEyeScene(cfg, eyeIndex = 1, eyeOffsetX = ipdM * 0.5f, fovDeg = fovEye, viewportAspect = eyeAspect, drawReticle = s.showCrosshair || cfg.browserMode)
+
+        // Pass 2: Composite to display with Cardboard K1/K2/K3 optical distortion OR Anaglyph
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        GLES20.glViewport(0, 0, viewW, viewH)
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+
+        if (cfg.anaglyph && !cfg.splitStereo) {
+            drawLensPass(cfg, leftEyePass = true, x = 0, y = 0, w = viewW, h = viewH, mode = 2)
         } else {
-            val fov = (lensFovDeg + 15).coerceIn(40, 120).toDouble()
-            val top = near * tan(Math.toRadians(fov / 2.0)).toFloat()
-            val right = top * aspect
-            Matrix.frustumM(projMatrix, 0, -right, right, -top, top, near, far)
+            val halfW = viewW / 2
+            drawLensPass(cfg, leftEyePass = true, x = 0, y = 0, w = halfW, h = viewH, mode = 1)
+            drawLensPass(cfg, leftEyePass = false, x = halfW, y = 0, w = viewW - halfW, h = viewH, mode = 1)
         }
 
-        val yaw = (smoothYaw + touchYaw) - recenterYawOffset
-        val pitch = (smoothPitch + touchPitch).coerceIn(-85f, 85f)
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+    }
+
+    private fun updateSmoothPose(cfg: VrRenderConfig) {
+        val s = cfg.settings
+        val useGyro = s.gyroscopeEnabled && !s.holdFront
+        val desiredYaw = (if (useGyro) (targetYawDeg - yawOffsetDeg) else 0f) + touchYawDeg
+        val desiredPitch = ((if (useGyro) targetPitchDeg else 0f) + touchPitchDeg).coerceIn(-82f, 82f)
+        val desiredRoll = if (useGyro && !cfg.browserMode) targetRollDeg.coerceIn(-45f, 45f) else 0f
+
+        val predFactor = (s.posePredictionMs / 120f).coerceIn(0f, 0.5f)
+        val dy = angleDelta(targetYawDeg, prevTargetYaw) * predFactor
+        val dp = (targetPitchDeg - prevTargetPitch) * predFactor
+        prevTargetYaw = targetYawDeg
+        prevTargetPitch = targetPitchDeg
+
+        val alpha = (1f - (s.trackingSmoothing / 115f)).coerceIn(0.14f, 0.92f)
+        smoothYaw += angleDelta(desiredYaw + dy, smoothYaw) * alpha
+        smoothPitch += ((desiredPitch + dp) - smoothPitch) * alpha
+        smoothRoll += (desiredRoll - smoothRoll) * alpha
+
+        // Compute world-space look direction vector (inverse of view rotation applied to (0,0,-1))
+        val yawRad = Math.toRadians(smoothYaw.toDouble())
+        val pitchRad = Math.toRadians(smoothPitch.toDouble())
+        lookX = (sin(yawRad) * cos(pitchRad)).toFloat()
+        lookY = sin(pitchRad).toFloat()
+        lookZ = (-cos(yawRad) * cos(pitchRad)).toFloat()
+    }
+
+    private fun renderEyeScene(
+        cfg: VrRenderConfig,
+        eyeIndex: Int,
+        eyeOffsetX: Float,
+        fovDeg: Float,
+        viewportAspect: Float,
+        drawReticle: Boolean
+    ) {
+        val s = cfg.settings
+        Matrix.perspectiveM(projMatrix, 0, fovDeg, viewportAspect, 0.1f, 60f)
 
         Matrix.setIdentityM(viewMatrix, 0)
-        Matrix.translateM(viewMatrix, 0, -eyeShiftX, 0f, 0f)
-        Matrix.rotateM(viewMatrix, 0, -smoothRoll * 0.6f, 0f, 0f, 1f)
-        Matrix.rotateM(viewMatrix, 0, -pitch, 1f, 0f, 0f)
-        Matrix.rotateM(viewMatrix, 0, -yaw, 0f, 1f, 0f)
+        // Eye IPD offset in camera space
+        Matrix.translateM(viewMatrix, 0, -eyeOffsetX, 0f, 0f)
+        Matrix.rotateM(viewMatrix, 0, -smoothRoll, 0f, 0f, 1f)
+        Matrix.rotateM(viewMatrix, 0, -smoothPitch, 1f, 0f, 0f)
+        Matrix.rotateM(viewMatrix, 0, smoothYaw, 0f, 1f, 0f)
 
-        Matrix.setIdentityM(modelMatrix, 0)
-        val eyeScale = (eyeScalePercent.coerceIn(70, 100)) / 100f
-        if (screenType == ScreenType.FLAT) {
-            val distM = (screenDistanceCm.coerceIn(250, 800)) / 100f
-            val zoomScale = (screenZoomPercent.coerceIn(50, 250)) / 100f * eyeScale
-            Matrix.translateM(modelMatrix, 0, 0f, 0f, -distM)
-            val aspectX = when (aspectMode) {
-                AspectMode.RATIO_4_3 -> 0.75f
-                AspectMode.RATIO_16_9 -> 1.0f
-                else -> 1.0f
-            }
-            Matrix.scaleM(modelMatrix, 0, zoomScale * aspectX, zoomScale, 1f)
-        } else {
-            Matrix.scaleM(modelMatrix, 0, eyeScale, eyeScale, eyeScale)
+        Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, viewMatrix, 0)
+
+        // 1. Procedural 3D Room (with Film Light glow bounce!)
+        val showRoom = cfg.browserMode || (cfg.screenType != ScreenType.SPHERE_360 && cfg.screenType != ScreenType.EAC_360 && cfg.screenType != ScreenType.DOME_270)
+        val room = roomMesh
+        if (showRoom && room != null && s.environment != VrEnvironment.NONE) {
+            val envGain = (s.envBrightness / 100f).coerceIn(0f, 2f) * if (s.roomDim) 0.85f else 1.15f
+            val filmLight = s.filmLight.strength
+            GLES20.glUseProgram(roomProgram)
+            GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(roomProgram, "uMvp"), 1, false, mvpMatrix, 0)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(roomProgram, "uBrightness"), envGain)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(roomProgram, "uFilmLight"), filmLight)
+            val aPos = GLES20.glGetAttribLocation(roomProgram, "aPos")
+            val aCol = GLES20.glGetAttribLocation(roomProgram, "aColor")
+            room.positions.position(0)
+            room.colors?.position(0)
+            GLES20.glEnableVertexAttribArray(aPos)
+            GLES20.glEnableVertexAttribArray(aCol)
+            GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, 0, room.positions)
+            GLES20.glVertexAttribPointer(aCol, 4, GLES20.GL_FLOAT, false, 0, room.colors)
+            room.indices.position(0)
+            GLES20.glDrawElements(GLES20.GL_TRIANGLES, room.indexCount, GLES20.GL_UNSIGNED_SHORT, room.indices)
+            GLES20.glDisableVertexAttribArray(aPos)
+            GLES20.glDisableVertexAttribArray(aCol)
         }
 
-        Matrix.multiplyMM(tempMatrix, 0, viewMatrix, 0, modelMatrix, 0)
-        Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, tempMatrix, 0)
-        GLES20.glUniformMatrix4fv(uMvp, 1, false, mvpMatrix, 0)
-        GLES20.glUniform1i(uEyeIndex, eye)
+        // 2. 3D Video / Live Browser Screen
+        val mesh = screenMesh ?: return
+        GLES20.glUseProgram(screenProgram)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(screenProgram, "uTex"), 0)
+        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(screenProgram, "uMvp"), 1, false, mvpMatrix, 0)
+        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(screenProgram, "uTexMat"), 1, false, texMatrix, 0)
 
-        mesh.vBuf.position(0)
-        GLES20.glEnableVertexAttribArray(aPosition)
-        GLES20.glVertexAttribPointer(aPosition, 3, GLES20.GL_FLOAT, false, 0, mesh.vBuf)
+        val effectiveStereo = if (cfg.browserMode) StereoType.MONO else cfg.stereoType
+        val stereoCode = when (effectiveStereo) {
+            StereoType.MONO -> 0
+            StereoType.SBS -> 1
+            StereoType.TB -> 2
+        }
+        val activeEye = if (cfg.eyeSwap) 1 - eyeIndex else eyeIndex
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(screenProgram, "uStereoMode"), stereoCode)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(screenProgram, "uEye"), activeEye)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(screenProgram, "uHalfWidth"), if (cfg.aspectMode == AspectMode.HALF_WIDTH) 1 else 0)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(screenProgram, "uHalfHeight"), if (cfg.aspectMode == AspectMode.HALF_HEIGHT) 1 else 0)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(screenProgram, "uEac"), if (cfg.screenType == ScreenType.EAC_360 && !cfg.browserMode) 1 else 0)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(screenProgram, "uFisheye"), if (cfg.projection == ProjectionKind.FISHEYE && !cfg.browserMode) 1 else 0)
 
-        mesh.tBuf.position(0)
-        GLES20.glEnableVertexAttribArray(aTexCoord)
-        GLES20.glVertexAttribPointer(aTexCoord, 2, GLES20.GL_FLOAT, false, 0, mesh.tBuf)
+        val aPos = GLES20.glGetAttribLocation(screenProgram, "aPos")
+        val aUv = GLES20.glGetAttribLocation(screenProgram, "aUv")
+        mesh.positions.position(0)
+        mesh.uvs?.position(0)
+        GLES20.glEnableVertexAttribArray(aPos)
+        GLES20.glEnableVertexAttribArray(aUv)
+        GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, 0, mesh.positions)
+        GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, 0, mesh.uvs)
+        mesh.indices.position(0)
+        GLES20.glDrawElements(GLES20.GL_TRIANGLES, mesh.indexCount, GLES20.GL_UNSIGNED_SHORT, mesh.indices)
+        GLES20.glDisableVertexAttribArray(aPos)
+        GLES20.glDisableVertexAttribArray(aUv)
 
-        mesh.iBuf.position(0)
-        GLES20.glDrawElements(GLES20.GL_TRIANGLES, mesh.count, GLES20.GL_UNSIGNED_SHORT, mesh.iBuf)
-        GLES20.glDisableVertexAttribArray(aPosition)
-        GLES20.glDisableVertexAttribArray(aTexCoord)
+        // 3. Gaze Reticle / Fuse Progress Ring (drawn centered in camera space)
+        if (drawReticle) {
+            GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glUseProgram(reticleProgram)
+            val aspectScale = 1f / max(0.5f, viewportAspect)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(reticleProgram, "uAspect"), aspectScale)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(reticleProgram, "uFuse"), cfg.gazeProgress.coerceIn(0f, 1f))
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(reticleProgram, "uActive"), if (cfg.showGazeOnHit) 1f else 0.55f)
+            val rp = GLES20.glGetAttribLocation(reticleProgram, "aPos")
+            reticleBuffer.position(0)
+            GLES20.glEnableVertexAttribArray(rp)
+            GLES20.glVertexAttribPointer(rp, 2, GLES20.GL_FLOAT, false, 0, reticleBuffer)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            GLES20.glDisableVertexAttribArray(rp)
+            GLES20.glDisable(GLES20.GL_BLEND)
+            GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+        }
     }
 
-    fun release() {
-        surfaceTexture?.release()
-        surfaceTexture = null
+    private fun drawLensPass(
+        cfg: VrRenderConfig,
+        leftEyePass: Boolean,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        mode: Int // 1 = VR distortion single eye, 2 = Anaglyph composite
+    ) {
+        val s = cfg.settings
+        GLES20.glViewport(x, y, w, h)
+        GLES20.glUseProgram(lensProgram)
+
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (leftEyePass) texLeft else texRight)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(lensProgram, "uLeftTex"), 0)
+
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texRight)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(lensProgram, "uRightTex"), 1)
+
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(lensProgram, "uMode"), mode)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(lensProgram, "uAnaglyphColor"), if (s.anaglyphByColour) 1 else 0)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(lensProgram, "uDistortOn"), if (s.lensDistortionEnabled && mode == 1) 1 else 0)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uK1"), s.lensK1Milli / 1000f)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uK2"), s.lensK2Milli / 1000f)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uK3"), s.lensK3Milli / 1000f)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uChroma"), s.chromaticAberration / 1000f)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uEyeScale"), (s.eyeScalePercent / 100f).coerceIn(0.7f, 1.0f))
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uEyeWindow"), (s.eyeWindowPercent / 100f).coerceIn(0.8f, 1.0f))
+        val shiftSign = if (leftEyePass) -1f else 1f
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uEyeShift"), shiftSign * (s.eyeShiftPercent / 100f))
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(lensProgram, "uSoftEdge"), if (s.lensSoftEdge) 1 else 0)
+
+        val aPos = GLES20.glGetAttribLocation(lensProgram, "aPos")
+        val aUv = GLES20.glGetAttribLocation(lensProgram, "aUv")
+        quadBuffer.position(0)
+        GLES20.glEnableVertexAttribArray(aPos)
+        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, quadBuffer)
+        quadBuffer.position(2)
+        GLES20.glEnableVertexAttribArray(aUv)
+        GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, 16, quadBuffer)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glDisableVertexAttribArray(aPos)
+        GLES20.glDisableVertexAttribArray(aUv)
     }
 
-    private fun angleDelta(a: Float, b: Float): Float {
-        var d = (a - b) % 360f
+    override fun onFrameAvailable(surfaceTexture: SurfaceTexture?) {
+        frameAvailable = true
+    }
+
+    fun setHeadAngles(yawDeg: Float, pitchDeg: Float, rollDeg: Float) {
+        if (config.settings.idleDriftCorrection) {
+            if (abs(angleDelta(yawDeg, targetYawDeg)) > 0.04f) targetYawDeg = yawDeg
+            if (abs(pitchDeg - targetPitchDeg) > 0.04f) targetPitchDeg = pitchDeg
+            if (abs(rollDeg - targetRollDeg) > 0.08f) targetRollDeg = rollDeg
+        } else {
+            targetYawDeg = yawDeg
+            targetPitchDeg = pitchDeg
+            targetRollDeg = rollDeg
+        }
+    }
+
+    fun addTouchDrag(dxDeg: Float, dyDeg: Float) {
+        touchYawDeg = (touchYawDeg + dxDeg) % 360f
+        touchPitchDeg = (touchPitchDeg + dyDeg).coerceIn(-80f, 80f)
+    }
+
+    fun recenter() {
+        yawOffsetDeg = targetYawDeg
+        touchYawDeg = 0f
+        touchPitchDeg = 0f
+    }
+
+    fun getLookDirection(out: FloatArray) {
+        out[0] = lookX
+        out[1] = lookY
+        out[2] = lookZ
+    }
+
+    private fun angleDelta(target: Float, current: Float): Float {
+        var d = (target - current) % 360f
         if (d > 180f) d -= 360f
         if (d < -180f) d += 360f
         return d
     }
 
-    private fun buildDomeMesh(radius: Float, stacks: Int, slices: Int, arcDeg: Float): Mesh {
-        val verts = ArrayList<Float>()
-        val uvs = ArrayList<Float>()
-        val idx = ArrayList<Short>()
-        val maxPhi = Math.toRadians(arcDeg.toDouble())
-        val startPhi = -maxPhi / 2.0
-
-        for (i in 0..stacks) {
-            val v = i.toFloat() / stacks.toFloat()
-            val theta = v * PI
-            val st = sin(theta)
-            val ct = cos(theta)
-            for (j in 0..slices) {
-                val u = j.toFloat() / slices.toFloat()
-                val phi = startPhi + u * maxPhi
-                verts.add((radius * st * sin(phi)).toFloat())
-                verts.add((radius * ct).toFloat())
-                verts.add((-radius * st * cos(phi)).toFloat())
-                uvs.add(u); uvs.add(1f - v)
-            }
-        }
-        for (i in 0 until stacks) {
-            for (j in 0 until slices) {
-                val a = (i * (slices + 1) + j).toShort()
-                val b = (a + slices + 1).toShort()
-                idx.add(a); idx.add(b); idx.add((a + 1).toShort())
-                idx.add(b); idx.add((b + 1).toShort()); idx.add((a + 1).toShort())
-            }
-        }
-        return Mesh(toFloatBuf(verts), toFloatBuf(uvs), toShortBuf(idx), idx.size)
-    }
-
-    private fun buildCurvedMesh(radius: Float, arcDeg: Float, height: Float, segments: Int): Mesh {
-        val verts = ArrayList<Float>()
-        val uvs = ArrayList<Float>()
-        val idx = ArrayList<Short>()
-        val halfArc = Math.toRadians(arcDeg.toDouble() / 2.0)
-        val hh = height / 2f
-        val absR = kotlin.math.abs(radius)
-        val sign = if (radius >= 0f) 1f else -1f
-
-        for (i in 0..segments) {
-            val u = i.toFloat() / segments.toFloat()
-            val angle = -halfArc + u * (2.0 * halfArc)
-            val x = (absR * sin(angle)).toFloat()
-            val z = sign * (absR - absR * cos(angle)).toFloat()
-            verts.add(x); verts.add(hh); verts.add(-z)
-            uvs.add(u); uvs.add(1f)
-            verts.add(x); verts.add(-hh); verts.add(-z)
-            uvs.add(u); uvs.add(0f)
-        }
-        for (i in 0 until segments) {
-            val b = (i * 2).toShort()
-            idx.add(b); idx.add((b + 1).toShort()); idx.add((b + 2).toShort())
-            idx.add((b + 1).toShort()); idx.add((b + 3).toShort()); idx.add((b + 2).toShort())
-        }
-        return Mesh(toFloatBuf(verts), toFloatBuf(uvs), toShortBuf(idx), idx.size)
-    }
-
-    private fun buildFlatMesh(w: Float, h: Float): Mesh {
-        val hw = w / 2f
-        val hh = h / 2f
-        return Mesh(
-            toFloatBuf(listOf(-hw, hh, 0f, -hw, -hh, 0f, hw, hh, 0f, hw, -hh, 0f)),
-            toFloatBuf(listOf(0f, 1f, 0f, 0f, 1f, 1f, 1f, 0f)),
-            toShortBuf(listOf<Short>(0, 1, 2, 1, 3, 2)),
-            6
-        )
-    }
-
-    private fun toFloatBuf(list: List<Float>): FloatBuffer =
-        ByteBuffer.allocateDirect(list.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
-            list.forEach { put(it) }; position(0)
-        }
-
-    private fun toShortBuf(list: List<Short>): ShortBuffer =
-        ByteBuffer.allocateDirect(list.size * 2).order(ByteOrder.nativeOrder()).asShortBuffer().apply {
-            list.forEach { put(it) }; position(0)
-        }
-
-    private fun createExternalOesTexture(): Int {
+    private fun createOesTexture(): Int {
         val ids = IntArray(1)
         GLES20.glGenTextures(1, ids, 0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, ids[0])
@@ -499,101 +532,243 @@ class VrShaderRenderer(
         return ids[0]
     }
 
-    private fun buildProgram(vSrc: String, fSrc: String): Int {
-        val vs = GLES20.glCreateShader(GLES20.GL_VERTEX_SHADER).also {
-            GLES20.glShaderSource(it, vSrc); GLES20.glCompileShader(it)
+    private fun buildReticleVertices(): FloatBuffer = makeFloatBuffer(floatArrayOf(
+        -0.06f, -0.06f,
+         0.06f, -0.06f,
+        -0.06f,  0.06f,
+         0.06f,  0.06f
+    ))
+
+    private fun makeFloatBuffer(data: FloatArray): FloatBuffer =
+        ByteBuffer.allocateDirect(data.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
+            put(data)
+            position(0)
         }
-        val fs = GLES20.glCreateShader(GLES20.GL_FRAGMENT_SHADER).also {
-            GLES20.glShaderSource(it, fSrc); GLES20.glCompileShader(it)
-        }
-        return GLES20.glCreateProgram().also {
-            GLES20.glAttachShader(it, vs); GLES20.glAttachShader(it, fs); GLES20.glLinkProgram(it)
-        }
+
+    private fun compileShader(type: Int, src: String): Int {
+        val shader = GLES20.glCreateShader(type)
+        GLES20.glShaderSource(shader, src)
+        GLES20.glCompileShader(shader)
+        return shader
+    }
+
+    private fun linkProgram(vs: String, fs: String): Int {
+        val p = GLES20.glCreateProgram()
+        GLES20.glAttachShader(p, compileShader(GLES20.GL_VERTEX_SHADER, vs))
+        GLES20.glAttachShader(p, compileShader(GLES20.GL_FRAGMENT_SHADER, fs))
+        GLES20.glLinkProgram(p)
+        return p
     }
 
     companion object {
-        private const val VERTEX_SHADER = """
-            uniform mat4 uMvpMatrix;
-            uniform mat4 uTexMatrix;
-            uniform float uK1;
-            uniform float uK2;
-            uniform float uK3;
-            uniform int uDistortionOn;
-            attribute vec4 aPosition;
-            attribute vec2 aTexCoord;
-            varying vec2 vBaseUv;
-            varying vec2 vNdc;
-
+        private const val ROOM_VS = """
+            uniform mat4 uMvp;
+            attribute vec3 aPos;
+            attribute vec4 aColor;
+            varying vec4 vColor;
+            varying vec3 vPos;
             void main() {
-                vec4 clip = uMvpMatrix * aPosition;
-                vec2 ndc = (clip.w > 0.001) ? (clip.xy / clip.w) : vec2(0.0);
-                if (uDistortionOn == 1 && clip.w > 0.001) {
-                    float r2 = dot(ndc, ndc);
-                    float r4 = r2 * r2;
-                    float r6 = r4 * r2;
-                    float factor = 1.0 - (uK1 * 0.14 * r2 + uK2 * 0.045 * r4 + uK3 * 0.015 * r6);
-                    factor = clamp(factor, 0.50, 1.15);
-                    clip.xy = ndc * factor * clip.w;
-                }
-                gl_Position = clip;
-                vBaseUv = aTexCoord;
-                vNdc = ndc;
+                gl_Position = uMvp * vec4(aPos, 1.0);
+                vColor = aColor;
+                vPos = aPos;
             }
         """
 
-        private const val FRAGMENT_SHADER = """
+        private const val ROOM_FS = """
+            precision mediump float;
+            varying vec4 vColor;
+            varying vec3 vPos;
+            uniform float uBrightness;
+            uniform float uFilmLight;
+            void main() {
+                float distToScreen = length(vPos - vec3(0.0, 0.2, -4.8));
+                float bounce = clamp(1.0 - distToScreen / 13.0, 0.0, 1.0);
+                float sens = vColor.a;
+                vec3 filmTint = vec3(0.42, 0.56, 1.0) * (bounce * bounce * uFilmLight * 0.55 * sens);
+                vec3 col = vColor.rgb * mix(1.0, uBrightness, sens) + filmTint;
+                gl_FragColor = vec4(col, 1.0);
+            }
+        """
+
+        private const val SCREEN_VS = """
+            uniform mat4 uMvp;
+            uniform mat4 uTexMat;
+            attribute vec3 aPos;
+            attribute vec2 aUv;
+            varying vec2 vUv;
+            void main() {
+                gl_Position = uMvp * vec4(aPos, 1.0);
+                vUv = aUv;
+            }
+        """
+
+        private const val SCREEN_FS = """
             #extension GL_OES_EGL_image_external : require
             precision mediump float;
-            uniform samplerExternalOES uTexture;
-            uniform mat4 uTexMatrix;
-            uniform vec4 uUvLeft;
-            uniform vec4 uUvRight;
-            uniform float uChromatic;
-            uniform int uSoftEdge;
-            uniform int uAnaglyph;
-            uniform int uAnaglyphColor;
-            uniform int uEyeIndex;
-            varying vec2 vBaseUv;
-            varying vec2 vNdc;
+            uniform samplerExternalOES uTex;
+            uniform mat4 uTexMat;
+            uniform int uStereoMode;
+            uniform int uEye;
+            uniform int uHalfWidth;
+            uniform int uHalfHeight;
+            uniform int uEac;
+            uniform int uFisheye;
+            varying vec2 vUv;
 
-            vec2 mapUv(vec2 uv, vec4 t) {
-                return (uTexMatrix * vec4(uv * t.xy + t.zw, 0.0, 1.0)).xy;
-            }
-
-            vec4 sampleDispersion(vec2 uv, vec4 t) {
-                if (abs(uChromatic) < 0.0005) {
-                    return texture2D(uTexture, mapUv(uv, t));
+            vec2 mapEac(vec2 eq) {
+                float lon = (eq.x - 0.5) * 6.2831853;
+                float lat = (eq.y - 0.5) * 3.1415926;
+                vec3 d = vec3(sin(lon) * cos(lat), sin(lat), -cos(lon) * cos(lat));
+                vec3 ad = abs(d);
+                float faceX = 0.0;
+                float faceY = 0.0;
+                vec2 fuv = vec2(0.0);
+                if (ad.z >= ad.x && ad.z >= ad.y) {
+                    if (d.z < 0.0) { faceX = 1.0; faceY = 1.0; fuv = vec2(d.x / ad.z, d.y / ad.z); }
+                    else { faceX = 1.0; faceY = 0.0; fuv = vec2(-d.x / ad.z, d.y / ad.z); }
+                } else if (ad.x >= ad.y) {
+                    if (d.x > 0.0) { faceX = 2.0; faceY = 1.0; fuv = vec2(d.z / ad.x, d.y / ad.x); }
+                    else { faceX = 0.0; faceY = 1.0; fuv = vec2(-d.z / ad.x, d.y / ad.x); }
+                } else {
+                    if (d.y > 0.0) { faceX = 2.0; faceY = 0.0; fuv = vec2(d.x / ad.y, d.z / ad.y); }
+                    else { faceX = 0.0; faceY = 0.0; fuv = vec2(d.x / ad.y, -d.z / ad.y); }
                 }
-                vec2 dir = vNdc * uChromatic * 0.18;
-                float r = texture2D(uTexture, mapUv(clamp(uv + dir, 0.0, 1.0), t)).r;
-                float g = texture2D(uTexture, mapUv(clamp(uv, 0.0, 1.0), t)).g;
-                float b = texture2D(uTexture, mapUv(clamp(uv - dir, 0.0, 1.0), t)).b;
-                return vec4(r, g, b, 1.0);
+                vec2 eacUv = atan(fuv) * 0.63661977 * 0.5 + 0.5;
+                return vec2((faceX + clamp(eacUv.x, 0.002, 0.998)) / 3.0, (faceY + clamp(eacUv.y, 0.002, 0.998)) / 2.0);
             }
 
             void main() {
-                vec4 col;
-                if (uAnaglyph == 1) {
-                    vec3 leftC = texture2D(uTexture, mapUv(vBaseUv, uUvLeft)).rgb;
-                    vec3 rightC = texture2D(uTexture, mapUv(vBaseUv, uUvRight)).rgb;
+                vec2 uv = vUv;
+                if (uEac == 1) {
+                    uv = mapEac(uv);
+                } else if (uFisheye == 1) {
+                    vec2 p = (uv - 0.5) * 2.0;
+                    float r = length(p);
+                    if (r > 1.0) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
+                    uv = p * 0.49 + 0.5;
+                }
+                if (uStereoMode == 1 || uHalfWidth == 1) {
+                    float eyeF = (uHalfWidth == 1) ? 0.0 : float(uEye);
+                    uv.x = uv.x * 0.5 + eyeF * 0.5;
+                } else if (uStereoMode == 2 || uHalfHeight == 1) {
+                    float eyeF = (uHalfHeight == 1) ? 0.0 : float(uEye);
+                    uv.y = uv.y * 0.5 + (1.0 - eyeF) * 0.5;
+                }
+                vec2 finalUv = (uTexMat * vec4(uv, 0.0, 1.0)).xy;
+                gl_FragColor = texture2D(uTex, finalUv);
+            }
+        """
+
+        private const val RETICLE_VS = """
+            attribute vec2 aPos;
+            uniform float uAspect;
+            varying vec2 vLocal;
+            void main() {
+                gl_Position = vec4(aPos.x * uAspect, aPos.y, 0.0, 1.0);
+                vLocal = aPos / 0.06;
+            }
+        """
+
+        private const val RETICLE_FS = """
+            precision mediump float;
+            varying vec2 vLocal;
+            uniform float uFuse;
+            uniform float uActive;
+            void main() {
+                float r = length(vLocal);
+                float dot = smoothstep(0.26, 0.14, r);
+                float ring = smoothstep(0.11, 0.04, abs(r - 0.72));
+                float angle = (atan(vLocal.y, vLocal.x) + 3.1415926) / 6.2831853;
+                float fuseFill = (uFuse > 0.01 && angle <= uFuse) ? ring : 0.0;
+                float alpha = max(dot * 0.9, max(ring * 0.35 * uActive, fuseFill));
+                vec3 col = mix(vec3(0.92, 0.95, 1.0), vec3(0.42, 0.55, 1.0), clamp(fuseFill + (uActive > 0.8 ? 0.4 : 0.0), 0.0, 1.0));
+                if (alpha < 0.03) discard;
+                gl_FragColor = vec4(col, alpha);
+            }
+        """
+
+        private const val LENS_VS = """
+            attribute vec2 aPos;
+            attribute vec2 aUv;
+            varying vec2 vUv;
+            void main() {
+                gl_Position = vec4(aPos, 0.0, 1.0);
+                vUv = aUv;
+            }
+        """
+
+        private const val LENS_FS = """
+            precision mediump float;
+            uniform sampler2D uLeftTex;
+            uniform sampler2D uRightTex;
+            uniform int uMode;
+            uniform int uAnaglyphColor;
+            uniform int uDistortOn;
+            uniform float uK1;
+            uniform float uK2;
+            uniform float uK3;
+            uniform float uChroma;
+            uniform float uEyeScale;
+            uniform float uEyeWindow;
+            uniform float uEyeShift;
+            uniform int uSoftEdge;
+            varying vec2 vUv;
+
+            vec2 distort(vec2 p, float extra) {
+                float r2 = dot(p, p);
+                float r4 = r2 * r2;
+                float r6 = r4 * r2;
+                float f = 1.0 + uK1 * r2 + uK2 * r4 + uK3 * r6 + extra * r2;
+                return p * f;
+            }
+
+            void main() {
+                if (uMode == 2) {
+                    vec3 L = texture2D(uLeftTex, vUv).rgb;
+                    vec3 R = texture2D(uRightTex, vUv).rgb;
                     if (uAnaglyphColor == 1) {
-                        col = vec4(leftC.r, rightC.g, rightC.b, 1.0);
+                        gl_FragColor = vec4(L.r, R.g, R.b, 1.0);
                     } else {
-                        float gl = dot(leftC, vec3(0.299, 0.587, 0.114));
-                        float gr = dot(rightC, vec3(0.299, 0.587, 0.114));
-                        col = vec4(gl, gr, gr, 1.0);
+                        float lg = dot(L, vec3(0.299, 0.587, 0.114));
+                        float rg = dot(R, vec3(0.299, 0.587, 0.114));
+                        gl_FragColor = vec4(lg, rg, rg, 1.0);
                     }
-                } else {
-                    vec4 eyeTransform = (uEyeIndex == 0) ? uUvLeft : uUvRight;
-                    col = sampleDispersion(vBaseUv, eyeTransform);
+                    return;
                 }
 
-                if (uSoftEdge == 1) {
-                    float dist = length(vNdc);
-                    float vig = smoothstep(1.18, 0.78, dist);
-                    col.rgb *= vig;
+                vec2 centered = (vUv - vec2(0.5 + uEyeShift, 0.5)) * 2.0 / max(0.7, uEyeScale);
+                float radius = length(centered);
+                if (radius > uEyeWindow * 1.15) {
+                    gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+                    return;
                 }
-                gl_FragColor = col;
+
+                vec2 uvR, uvG, uvB;
+                if (uDistortOn == 1) {
+                    uvR = distort(centered, uChroma) * 0.5 + 0.5;
+                    uvG = distort(centered, 0.0) * 0.5 + 0.5;
+                    uvB = distort(centered, -uChroma) * 0.5 + 0.5;
+                } else {
+                    uvR = centered * 0.5 + 0.5;
+                    uvG = uvR;
+                    uvB = uvR;
+                }
+
+                if (uvG.x < 0.0 || uvG.x > 1.0 || uvG.y < 0.0 || uvG.y > 1.0) {
+                    gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+                    return;
+                }
+
+                vec3 col;
+                col.r = texture2D(uLeftTex, clamp(uvR, 0.0, 1.0)).r;
+                col.g = texture2D(uLeftTex, uvG).g;
+                col.b = texture2D(uLeftTex, clamp(uvB, 0.0, 1.0)).b;
+
+                if (uSoftEdge == 1) {
+                    float vig = smoothstep(uEyeWindow * 1.15, uEyeWindow * 0.78, radius);
+                    col *= vig;
+                }
+                gl_FragColor = vec4(col, 1.0);
             }
         """
     }

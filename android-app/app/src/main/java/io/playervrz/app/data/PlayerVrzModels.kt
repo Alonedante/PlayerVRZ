@@ -1,6 +1,6 @@
 package io.playervrz.app.data
 
-// Real parameter taxonomy mapped cleanly from the reference app's XML specs
+// Complete parameter taxonomy mirroring the reference VR player & browser architecture
 
 enum class ScreenType(val key: String, val label: String, val shortLabel: String) {
     FLAT("flat", "Tela Plana", "Plana"),
@@ -38,14 +38,14 @@ enum class OpenVideosIn(val key: String, val label: String) {
     GLASSES("glasses", "Óculos (dividido)")
 }
 
-enum class PictureQuality(val key: String, val label: String) {
-    COOLER("cooler", "Mais frio (economia)"),
-    BALANCED("balanced", "Equilibrado"),
-    SHARPEST("sharpest", "Mais nítido")
+enum class PictureQuality(val key: String, val label: String, val fboScale: Float) {
+    COOLER("cooler", "Mais frio (economia)", 0.72f),
+    BALANCED("balanced", "Equilibrado", 1.0f),
+    SHARPEST("sharpest", "Mais nítido", 1.25f)
 }
 
 enum class VrEnvironment(val key: String, val label: String) {
-    NONE("none", "Vazio"),
+    NONE("none", "Vazio OLED"),
     CINEMA("cinema", "Cinema"),
     CINEMA_EMBER("cinema_ember", "Cinema Âmbar"),
     THEATER("theater", "Teatro"),
@@ -65,9 +65,9 @@ enum class BackgroundPreset(val hex: String, val label: String, val colorLong: L
 
 enum class FilmLight(val key: String, val label: String, val strength: Float) {
     OFF("off", "Desligada", 0f),
-    LOW("low", "Baixa", 0.25f),
-    MEDIUM("medium", "Média", 0.55f),
-    HIGH("high", "Alta", 0.85f)
+    LOW("low", "Baixa", 0.30f),
+    MEDIUM("medium", "Média", 0.60f),
+    HIGH("high", "Alta", 0.90f)
 }
 
 enum class LensVerticalAlign(val key: String, val label: String) {
@@ -149,22 +149,31 @@ enum class NetworkServerType(val label: String) {
     DLNA("DLNA")
 }
 
+// Built-in browser ad/popup/overlay blocking levels (mirrors reference browser_blocking_*)
+enum class AdBlockLevel(val key: String, val label: String, val summary: String) {
+    OFF("off", "Desligado", "Nada é bloqueado"),
+    LIGHT("light", "Leve", "Bloqueia domínios de anúncio e rastreio sem ocultar elementos"),
+    BALANCED("balanced", "Equilibrado", "Bloqueia anúncios, popups e oculta caixas de anúncio"),
+    STRICT("strict", "Estrito", "Padrão: inclui banners fixos, overlays invisíveis e redirecionamentos"),
+    AGGRESSIVE("aggressive", "Agressivo", "Também bloqueia scripts e iframes de terceiros suspeitos")
+}
+
 data class HeadsetProfile(
     val id: String,
     val name: String,
-    val lensSpacingMm: Int,         // 40..80 (default 60)
-    val screenDistanceMm: Int,      // 20..80 (default 42)
-    val verticalDistanceMm: Int,    // 20..70 (default 35)
+    val lensSpacingMm: Int,
+    val screenDistanceMm: Int,
+    val verticalDistanceMm: Int,
     val verticalAlign: LensVerticalAlign,
-    val fovDeg: Int,                // 30..110 (default 70)
+    val fovDeg: Int,
     val fovPerSide: Boolean = false,
     val fovOuter: Int = 70,
     val fovInner: Int = 70,
     val fovBottom: Int = 70,
     val fovTop: Int = 70,
-    val k1Milli: Int,               // -900..900 (default 441 -> 0.441)
-    val k2Milli: Int,               // -900..900 (default 156 -> 0.156)
-    val k3Milli: Int = 0            // -300..300 (default 0)
+    val k1Milli: Int,
+    val k2Milli: Int,
+    val k3Milli: Int = 0
 ) {
     companion object {
         val presets = listOf(
@@ -255,6 +264,34 @@ data class LastPlayedMedia(
     val stereoType: StereoType
 )
 
+data class BrowserBookmark(
+    val id: String,
+    val title: String,
+    val url: String
+)
+
+data class DetectedStream(
+    val url: String,
+    val label: String,
+    val kind: String,
+    val headers: Map<String, String> = emptyMap(),
+    val likelyAd: Boolean = false
+)
+
+data class BlockedRequest(
+    val url: String,
+    val host: String,
+    val reason: String,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+data class PendingNavigation(
+    val url: String,
+    val reason: String,
+    val likelyAd: Boolean,
+    val fromPopup: Boolean
+)
+
 data class PlayerVrzSettings(
     // Playback
     val resumePlayback: Boolean = true,
@@ -264,7 +301,7 @@ data class PlayerVrzSettings(
     val autoplayCountdown: Boolean = true,
     val saveData: Boolean = false,
     val defaultSpeed: Float = 1.0f,
-    val timeSkipSec: Int = 10,                // 5..100
+    val timeSkipSec: Int = 10,
     val controlsAutoHideSec: Int = 4,
     val defaultScreenType: ScreenType = ScreenType.DOME_180,
     val defaultStereoType: StereoType = StereoType.SBS,
@@ -278,14 +315,14 @@ data class PlayerVrzSettings(
     val pictureQuality: PictureQuality = PictureQuality.BALANCED,
     val vrThermalStepDown: Boolean = true,
     val environment: VrEnvironment = VrEnvironment.CINEMA,
-    val envBrightness: Int = 100,             // 0..200
+    val envBrightness: Int = 100,
     val filmLight: FilmLight = FilmLight.LOW,
     val roomDim: Boolean = true,
     val backgroundPreset: BackgroundPreset = BackgroundPreset.BLACK,
-    val screenZoomPercent: Int = 100,         // 50..250
-    val screenDistanceCm: Int = 495,          // 250..800
-    val screenCurvature: Int = 0,             // -120..120
-    val customPanoDeg: Int = 190,             // 60..360
+    val screenZoomPercent: Int = 100,
+    val screenDistanceCm: Int = 495,
+    val screenCurvature: Int = 25,
+    val customPanoDeg: Int = 190,
     val depth3dFrom2d: Boolean = false,
     val vrAutofocus: Boolean = false,
 
@@ -293,8 +330,8 @@ data class PlayerVrzSettings(
     val vrMenuPosition: VrMenuPosition = VrMenuPosition.BELOW,
     val vrMenuOpen: VrMenuOpen = VrMenuOpen.TAP,
     val vrMenuSize: VrMenuSize = VrMenuSize.M,
-    val vrMenuDistanceM: Float = 3.0f,        // 2.0..4.5
-    val vrMenuTiltDeg: Int = 0,               // -45..45
+    val vrMenuDistanceM: Float = 3.0f,
+    val vrMenuTiltDeg: Int = 0,
     val vrShowStatus: Boolean = false,
     val vrCornerStatus: Boolean = false,
     val vrMenuFlat3d: Boolean = false,
@@ -302,54 +339,54 @@ data class PlayerVrzSettings(
     // Headset & Manual Lens Calibration
     val headsetProfileId: String = "cardboard_2015",
     val lensDistortionEnabled: Boolean = true,
-    val chromaticAberration: Int = 0,         // -60..60
+    val chromaticAberration: Int = 0,
     val lensSoftEdge: Boolean = false,
-    val eyeWindowPercent: Int = 100,          // 80..100
-    val eyeScalePercent: Int = 100,           // 70..100
-    val eyeShiftPercent: Int = 0,             // -10..10
+    val eyeWindowPercent: Int = 100,
+    val eyeScalePercent: Int = 100,
+    val eyeShiftPercent: Int = 0,
     val manualLensEnabled: Boolean = true,
-    val lensSpacingMm: Int = 64,              // 40..80
-    val lensScreenDistanceMm: Int = 39,       // 20..80
-    val lensVerticalDistanceMm: Int = 35,     // 20..70
+    val lensSpacingMm: Int = 64,
+    val lensScreenDistanceMm: Int = 39,
+    val lensVerticalDistanceMm: Int = 35,
     val lensVerticalAlign: LensVerticalAlign = LensVerticalAlign.BOTTOM,
-    val lensFovDeg: Int = 70,                 // 30..110
+    val lensFovDeg: Int = 70,
     val lensFovPerSide: Boolean = false,
     val lensFovOuter: Int = 70,
     val lensFovInner: Int = 70,
     val lensFovBottom: Int = 70,
     val lensFovTop: Int = 70,
-    val lensK1Milli: Int = 340,               // -900..900
-    val lensK2Milli: Int = 550,               // -900..900
-    val lensK3Milli: Int = 0,                 // -300..300
+    val lensK1Milli: Int = 340,
+    val lensK2Milli: Int = 550,
+    val lensK3Milli: Int = 0,
 
     // Head Tracking & Stability
     val gyroscopeEnabled: Boolean = true,
     val idleDriftCorrection: Boolean = true,
     val holdFront: Boolean = false,
-    val autoRecenterSec: Int = 0,             // 0,5,10,20,30
+    val autoRecenterSec: Int = 0,
     val trackingPreset: TrackingPreset = TrackingPreset.BALANCED,
-    val posePredictionMs: Int = 30,           // 0..60
-    val trackingSmoothing: Int = 40,          // 0..100
-    val vrFrameLimitFps: Int = 60,            // 24..240
+    val posePredictionMs: Int = 30,
+    val trackingSmoothing: Int = 40,
+    val vrFrameLimitFps: Int = 60,
     val asyncReprojection: Boolean = true,
 
     // Audio & Subtitles
     val startMuted: Boolean = false,
     val audioDownmix: AudioDownmix = AudioDownmix.AUTO,
     val headphoneSurround: Boolean = false,
-    val audioGainDb: Int = 0,                 // -12..12
-    val audioDelayMs: Int = 0,                // -2000..2000
-    val subtitleSizePercent: Int = 100,       // 50..300
+    val audioGainDb: Int = 0,
+    val audioDelayMs: Int = 0,
+    val subtitleSizePercent: Int = 100,
     val subtitleColor: SubtitleColor = SubtitleColor.WHITE,
     val subtitleBold: Boolean = false,
-    val subtitleBgOpacity: Int = 0,           // 0..100
-    val subtitleOutlinePercent: Int = 100,    // 0..300
-    val subtitleHeightPercent: Int = 5,       // 0..40
-    val subtitleDelayMs: Int = 0,             // -10000..10000
+    val subtitleBgOpacity: Int = 0,
+    val subtitleOutlinePercent: Int = 100,
+    val subtitleHeightPercent: Int = 5,
+    val subtitleDelayMs: Int = 0,
 
     // Controls, Remote & Mouse
     val useFuseGaze: Boolean = true,
-    val fuseTimeoutMs: Int = 1500,            // 500..3000
+    val fuseTimeoutMs: Int = 1500,
     val showCrosshair: Boolean = true,
     val showBufferingIndicator: Boolean = true,
     val tapEmptyAction: TapAction = TapAction.RECENTER,
@@ -360,16 +397,22 @@ data class PlayerVrzSettings(
     val controllerProfile: ControllerProfile = ControllerProfile.STANDARD,
     val controllerHaptics: Boolean = true,
     val mouseMode: MouseMode = MouseMode.OFF,
-    val mouseSpeedPercent: Int = 100,         // 10..300
+    val mouseSpeedPercent: Int = 100,
     val mouseInvertY: Boolean = false,
-    val mouseWheelSeekSec: Int = 10,          // 1..60
+    val mouseWheelSeekSec: Int = 10,
 
-    // Browser & Downloads
+    // Browser, AdBlock & Downloads
     val browserHomepage: String = "https://duckduckgo.com",
-    val browserTextZoom: Int = 100,           // 50..250
+    val browserTextZoom: Int = 100,
     val browserDarkenPages: Boolean = false,
     val browserClearOnExit: Boolean = false,
-    val downloadQuotaGb: Int = 0,             // 0 = unlimited
+    val browserFindWithoutPlay: Boolean = true,
+    val browserRedirectNotice: Boolean = true,
+    val browserWebPageVrViews: Boolean = true,
+    val browserDesktopDefault: Boolean = false,
+    val browserConfirmNewPage: Boolean = true,
+    val adBlockLevel: AdBlockLevel = AdBlockLevel.STRICT,
+    val downloadQuotaGb: Int = 0,
 
     // Privacy & App Lock (100% unlocked, zero paywall)
     val privateSession: Boolean = false,

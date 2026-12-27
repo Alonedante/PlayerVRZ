@@ -121,6 +121,12 @@ class PlayerVrzStore(private val context: Context) {
         val WEB_ZOOM = intPreferencesKey("browser_zoom")
         val WEB_DARK = booleanPreferencesKey("browser_dark")
         val WEB_CLEAR = booleanPreferencesKey("browser_clear_exit")
+        val WEB_FIND_NO_PLAY = booleanPreferencesKey("browser_find_without_play")
+        val WEB_REDIRECT_NOTICE = booleanPreferencesKey("browser_redirect_notice")
+        val WEB_PAGE_VR = booleanPreferencesKey("browser_web_page_vr")
+        val WEB_DESKTOP = booleanPreferencesKey("browser_desktop_default")
+        val WEB_CONFIRM_NEW_PAGE = booleanPreferencesKey("browser_confirm_new_page")
+        val ADBLOCK_LEVEL = stringPreferencesKey("adblock_level")
         val DL_QUOTA = intPreferencesKey("dl_quota_gb")
 
         val PRIVATE_SESSION = booleanPreferencesKey("private_session")
@@ -177,7 +183,7 @@ class PlayerVrzStore(private val context: Context) {
             backgroundPreset = enumByKey(p[K.BG], BackgroundPreset.BLACK) { it.hex },
             screenZoomPercent = p[K.ZOOM] ?: 100,
             screenDistanceCm = p[K.DIST] ?: 495,
-            screenCurvature = p[K.CURVE] ?: 0,
+            screenCurvature = p[K.CURVE] ?: 25,
             customPanoDeg = p[K.PANO_DEG] ?: 190,
             depth3dFrom2d = p[K.DEPTH_2D3D] ?: false,
             vrAutofocus = p[K.AUTOFOCUS] ?: false,
@@ -252,6 +258,12 @@ class PlayerVrzStore(private val context: Context) {
             browserTextZoom = p[K.WEB_ZOOM] ?: 100,
             browserDarkenPages = p[K.WEB_DARK] ?: false,
             browserClearOnExit = p[K.WEB_CLEAR] ?: false,
+            browserFindWithoutPlay = p[K.WEB_FIND_NO_PLAY] ?: true,
+            browserRedirectNotice = p[K.WEB_REDIRECT_NOTICE] ?: true,
+            browserWebPageVrViews = p[K.WEB_PAGE_VR] ?: true,
+            browserDesktopDefault = p[K.WEB_DESKTOP] ?: false,
+            browserConfirmNewPage = p[K.WEB_CONFIRM_NEW_PAGE] ?: true,
+            adBlockLevel = enumByKey(p[K.ADBLOCK_LEVEL], AdBlockLevel.STRICT) { it.key },
             downloadQuotaGb = p[K.DL_QUOTA] ?: 0,
 
             privateSession = p[K.PRIVATE_SESSION] ?: false,
@@ -321,6 +333,10 @@ class PlayerVrzStore(private val context: Context) {
         p[K.STEP_DOWN] = s.vrThermalStepDown
     }
 
+    suspend fun saveAdBlockLevel(level: AdBlockLevel) = update { p ->
+        p[K.ADBLOCK_LEVEL] = level.key
+    }
+
     suspend fun saveAllSettings(s: PlayerVrzSettings) = update { p ->
         p[K.RESUME] = s.resumePlayback
         p[K.OPEN_IN] = s.openVideosIn.key
@@ -385,6 +401,12 @@ class PlayerVrzStore(private val context: Context) {
         p[K.WEB_ZOOM] = s.browserTextZoom.coerceIn(50, 250)
         p[K.WEB_DARK] = s.browserDarkenPages
         p[K.WEB_CLEAR] = s.browserClearOnExit
+        p[K.WEB_FIND_NO_PLAY] = s.browserFindWithoutPlay
+        p[K.WEB_REDIRECT_NOTICE] = s.browserRedirectNotice
+        p[K.WEB_PAGE_VR] = s.browserWebPageVrViews
+        p[K.WEB_DESKTOP] = s.browserDesktopDefault
+        p[K.WEB_CONFIRM_NEW_PAGE] = s.browserConfirmNewPage
+        p[K.ADBLOCK_LEVEL] = s.adBlockLevel.key
         p[K.DL_QUOTA] = s.downloadQuotaGb
         p[K.PRIVATE_SESSION] = s.privateSession
         p[K.APP_LOCK] = s.appLockEnabled
