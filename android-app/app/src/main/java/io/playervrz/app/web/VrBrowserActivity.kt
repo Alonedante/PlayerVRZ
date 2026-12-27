@@ -111,6 +111,7 @@ import io.playervrz.app.ui.theme.VrzSurface
 import io.playervrz.app.ui.theme.VrzSurface2
 import io.playervrz.app.ui.theme.VrzText
 import io.playervrz.app.ui.theme.VrzTextDim
+import io.playervrz.app.vr.VrBrowserHud
 import io.playervrz.app.vr.VrFloatingKeyboard
 import io.playervrz.app.vr.VrPlayerActivity
 import io.playervrz.app.vr.VrRenderConfig
@@ -193,16 +194,26 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     private var gazeStableSinceMs = 0L
     private var gazeClickedThisHold = false
 
-    // 3D Curved Floating VR Keyboard (rendered inside OpenGL stereo pass!)
+    // 3D Curved Floating HUD (shared 1024x460 texture for DOCK, KEYBOARD, POPUP_CONFIRM & VIDEO_CHOICE!)
+    private enum class BrowserHudMode { DOCK, KEYBOARD, POPUP_CONFIRM, VIDEO_CHOICE }
+
     private val KB_DIST = 4.05f
     private val KB_WIDTH = 5.1f
     private val KB_CENTER_Y = -1.62f
     private val KB_CURVE_DEG = 24f
+    private val DOCK_DIST = 4.30f
+    private val DOCK_WIDTH = 5.45f
+    private val DOCK_CENTER_Y = -2.18f
+    private val DOCK_CURVE_DEG = 22f
+    private val DIALOG_DIST = 3.95f
+    private val DIALOG_WIDTH = 4.75f
+    private val DIALOG_CENTER_Y = -0.04f
+    private val DIALOG_CURVE_DEG = 16f
     private val KB_ASPECT = VrFloatingKeyboard.TEX_W.toFloat() / VrFloatingKeyboard.TEX_H.toFloat()
     private val kbBitmapA: Bitmap = Bitmap.createBitmap(VrFloatingKeyboard.TEX_W, VrFloatingKeyboard.TEX_H, Bitmap.Config.ARGB_8888)
     private val kbBitmapB: Bitmap = Bitmap.createBitmap(VrFloatingKeyboard.TEX_W, VrFloatingKeyboard.TEX_H, Bitmap.Config.ARGB_8888)
     private var useKbBufferA = true
-    private var kbVisible = false
+    private var hudMode = BrowserHudMode.DOCK
     private var kbText = ""
     private var kbModeUrl = false
     private var kbShift = false
@@ -212,6 +223,23 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     private var kbGazeSinceMs = 0L
     private var kbClickedThisHold = false
     private var lastKbSignature = ""
+
+    // 3D Dock & In-VR Dialog / Site-VR mode state
+    private val siteVrAvailableState = mutableStateOf(false)
+    private var siteVrLabel = "Modo VR do site"
+    private var siteVrPromptedThisPage = false
+    private var sitePlayerExpanded = false
+    private var noticeText = ""
+    private var noticeUntilMs = 0L
+    private var dockHoveredHit: VrBrowserHud.DockHit? = null
+    private var dockHoveredKey = ""
+    private var dockHoveredTooltip = ""
+    private var dockGazeSinceMs = 0L
+    private var dockClickedThisHold = false
+    private var dialogHoveredHit: VrBrowserHud.DialogHit? = null
+    private var dialogHoveredKey = ""
+    private var dialogGazeSinceMs = 0L
+    private var dialogClickedThisHold = false
 
     // Fixed upper-view 3D "Centralizar" button (always reachable, even if turned backwards!)
     private val topBarBitmapA: Bitmap = Bitmap.createBitmap(VrTopRecenterButton.TEX_W, VrTopRecenterButton.TEX_H, Bitmap.Config.ARGB_8888)
@@ -300,6 +328,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             urlState.value = start
             addressInput.value = start
             syncRenderer()
+            renderActiveHud(force = true)
             wv.loadUrl(start)
         }
 
@@ -338,197 +367,196 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                         modifier = Modifier.fillMaxSize()
                     )
 
-                    // Pure OLED black separation between lenses (zero distracting white bar)
+                    // Pure OLED VR Goggles mode (split == true):
+                    // 100% of notifications, popup confirmations, site-VR prompts, scrolling/nav controls,
+                    // keyboard, and top "Centralizar" button render INSIDE the 3D OpenGL stereo pass!
+                    // Flat 2D Compose overlays are shown ONLY in non-stereo Magic Window mode (!split).
 
-                    // Compact VR Browser Toolbar
-                    AnimatedVisibility(
-                        visible = hudVisible.value,
-                        enter = fadeIn(),
-                        exit = fadeOut(),
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp, start = 12.dp, end = 12.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = VrzSurface.copy(alpha = 0.92f),
-                            border = BorderStroke(1.dp, VrzOutline)
+                    if (!split) {
+                        AnimatedVisibility(
+                            visible = hudVisible.value,
+                            enter = fadeIn(),
+                            exit = fadeOut(),
+                            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp, start = 12.dp, end = 12.dp)
                         ) {
-                            Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(titleState.value, color = VrzText, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(150.dp))
-                                    Icon(Icons.Rounded.Shield, contentDescription = null, tint = if (blocked > 0) VrzGreen else accent, modifier = Modifier.size(14.dp))
-                                    Text("$blocked", color = VrzGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    if (videoUrl != null) {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = VrzSurface.copy(alpha = 0.92f),
+                                border = BorderStroke(1.dp, VrzOutline)
+                            ) {
+                                Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(titleState.value, color = VrzText, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(150.dp))
+                                        Icon(Icons.Rounded.Shield, contentDescription = null, tint = if (blocked > 0) VrzGreen else accent, modifier = Modifier.size(14.dp))
+                                        Text("$blocked", color = VrzGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        if (videoUrl != null) {
+                                            FilterChip(
+                                                selected = true,
+                                                onClick = { launchDetectedVideoInVr(videoUrl) },
+                                                leadingIcon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                                label = { Text("Vídeo em VR", fontSize = 10.sp) },
+                                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = accent, selectedLabelColor = MaterialTheme.colorScheme.onPrimary)
+                                            )
+                                        }
+                                        Spacer(Modifier.width(4.dp))
                                         FilterChip(
-                                            selected = true,
-                                            onClick = { launchDetectedVideoInVr(videoUrl) },
-                                            leadingIcon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp)) },
-                                            label = { Text("Vídeo em VR", fontSize = 10.sp) },
-                                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = accent, selectedLabelColor = MaterialTheme.colorScheme.onPrimary)
+                                            selected = split,
+                                            onClick = { splitStereoState.value = true; renderActiveHud(force = true); syncRenderer() },
+                                            label = { Text("Lentes SBS", fontSize = 10.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = accent,
+                                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                                containerColor = VrzSurface2,
+                                                labelColor = VrzText
+                                            )
                                         )
                                     }
-                                    Spacer(Modifier.width(4.dp))
-                                    FilterChip(
-                                        selected = split,
-                                        onClick = { splitStereoState.value = !split; syncRenderer() },
-                                        label = { Text(if (split) "Lentes SBS" else "Tela 3D", fontSize = 10.sp) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = accent,
-                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                                            containerColor = VrzSurface2,
-                                            labelColor = VrzText
-                                        )
-                                    )
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    IconButton(onClick = { if (wv.canGoBack()) wv.goBack() }, modifier = Modifier.size(34.dp)) {
-                                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Voltar", tint = VrzText, modifier = Modifier.size(18.dp))
-                                    }
-                                    IconButton(onClick = { if (wv.canGoForward()) wv.goForward() }, modifier = Modifier.size(34.dp)) {
-                                        Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Avançar", tint = VrzText, modifier = Modifier.size(18.dp))
-                                    }
-                                    IconButton(onClick = { wv.reload() }, modifier = Modifier.size(34.dp)) {
-                                        Icon(Icons.Rounded.Refresh, contentDescription = "Recarregar", tint = VrzText, modifier = Modifier.size(18.dp))
-                                    }
-                                    IconButton(onClick = { wv.scrollBy(0, -320) }, modifier = Modifier.size(34.dp)) {
-                                        Icon(Icons.Rounded.ArrowUpward, contentDescription = "Rolar acima", tint = VrzText, modifier = Modifier.size(18.dp))
-                                    }
-                                    IconButton(onClick = { wv.scrollBy(0, 320) }, modifier = Modifier.size(34.dp)) {
-                                        Icon(Icons.Rounded.ArrowDownward, contentDescription = "Rolar abaixo", tint = VrzText, modifier = Modifier.size(18.dp))
-                                    }
-                                    IconButton(onClick = {
-                                        if (splitStereoState.value) {
-                                            openVrKeyboard(initialText = urlState.value, urlMode = true)
-                                        } else {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        IconButton(onClick = { if (wv.canGoBack()) wv.goBack() }, modifier = Modifier.size(34.dp)) {
+                                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Voltar", tint = VrzText, modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(onClick = { if (wv.canGoForward()) wv.goForward() }, modifier = Modifier.size(34.dp)) {
+                                            Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Avançar", tint = VrzText, modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(onClick = { wv.reload() }, modifier = Modifier.size(34.dp)) {
+                                            Icon(Icons.Rounded.Refresh, contentDescription = "Recarregar", tint = VrzText, modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(onClick = { wv.scrollBy(0, -320) }, modifier = Modifier.size(34.dp)) {
+                                            Icon(Icons.Rounded.ArrowUpward, contentDescription = "Rolar acima", tint = VrzText, modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(onClick = { wv.scrollBy(0, 320) }, modifier = Modifier.size(34.dp)) {
+                                            Icon(Icons.Rounded.ArrowDownward, contentDescription = "Rolar abaixo", tint = VrzText, modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(onClick = {
                                             addressInput.value = urlState.value
                                             showAddressDialog.value = true
+                                        }, modifier = Modifier.size(34.dp)) {
+                                            Icon(Icons.Rounded.Keyboard, contentDescription = "Endereço", tint = accent, modifier = Modifier.size(18.dp))
                                         }
-                                    }, modifier = Modifier.size(34.dp)) {
-                                        Icon(Icons.Rounded.Keyboard, contentDescription = "Teclado VR / Endereço", tint = accent, modifier = Modifier.size(18.dp))
-                                    }
-                                    IconButton(onClick = {
-                                        val next = !settingsState.value.invertVerticalLook
-                                        settingsState.value = settingsState.value.copy(invertVerticalLook = next)
-                                        lifecycleScope.launch { app.store.saveInvertVerticalLook(next) }
-                                        syncRenderer()
-                                    }, modifier = Modifier.size(34.dp)) {
-                                        Icon(
-                                            Icons.Rounded.SwapVert,
-                                            contentDescription = "Inverter câmera vertical",
-                                            tint = if (settingsState.value.invertVerticalLook) accent else VrzText,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                    IconButton(onClick = {
-                                        desktopModeState.value = !desktopModeState.value
-                                        wv.settings.userAgentString = if (desktopModeState.value) DESKTOP_UA else null
-                                        currentUserAgent = wv.settings.userAgentString ?: StreamDataSourceFactory.DEFAULT_MOBILE_UA
-                                        wv.reload()
-                                    }, modifier = Modifier.size(34.dp)) {
-                                        Icon(Icons.Rounded.DesktopWindows, contentDescription = "Desktop", tint = if (desktopModeState.value) accent else VrzTextDim, modifier = Modifier.size(18.dp))
-                                    }
-                                    IconButton(onClick = { vrRenderer.recenter() }, modifier = Modifier.size(34.dp)) {
-                                        Icon(Icons.Rounded.CenterFocusStrong, contentDescription = "Centralizar", tint = VrzText, modifier = Modifier.size(18.dp))
-                                    }
-                                    IconButton(onClick = {
-                                        startActivity(WebPlayerActivity.createIntent(this@VrBrowserActivity, urlState.value))
-                                        finish()
-                                    }, modifier = Modifier.size(34.dp)) {
-                                        Icon(Icons.Rounded.OpenInNew, contentDescription = "Continuar em 2D", tint = VrzText, modifier = Modifier.size(18.dp))
-                                    }
-                                    IconButton(onClick = { finish() }, modifier = Modifier.size(34.dp)) {
-                                        Icon(Icons.Rounded.Close, contentDescription = "Sair", tint = VrzDanger, modifier = Modifier.size(18.dp))
+                                        IconButton(onClick = {
+                                            val next = !settingsState.value.invertVerticalLook
+                                            settingsState.value = settingsState.value.copy(invertVerticalLook = next)
+                                            lifecycleScope.launch { app.store.saveInvertVerticalLook(next) }
+                                            syncRenderer()
+                                        }, modifier = Modifier.size(34.dp)) {
+                                            Icon(
+                                                Icons.Rounded.SwapVert,
+                                                contentDescription = "Inverter câmera vertical",
+                                                tint = if (settingsState.value.invertVerticalLook) accent else VrzText,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        IconButton(onClick = {
+                                            desktopModeState.value = !desktopModeState.value
+                                            wv.settings.userAgentString = if (desktopModeState.value) DESKTOP_UA else null
+                                            currentUserAgent = wv.settings.userAgentString ?: StreamDataSourceFactory.DEFAULT_MOBILE_UA
+                                            wv.reload()
+                                        }, modifier = Modifier.size(34.dp)) {
+                                            Icon(Icons.Rounded.DesktopWindows, contentDescription = "Desktop", tint = if (desktopModeState.value) accent else VrzTextDim, modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(onClick = { vrRenderer.recenter() }, modifier = Modifier.size(34.dp)) {
+                                            Icon(Icons.Rounded.CenterFocusStrong, contentDescription = "Centralizar", tint = VrzText, modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(onClick = {
+                                            startActivity(WebPlayerActivity.createIntent(this@VrBrowserActivity, urlState.value))
+                                            finish()
+                                        }, modifier = Modifier.size(34.dp)) {
+                                            Icon(Icons.Rounded.OpenInNew, contentDescription = "Continuar em 2D", tint = VrzText, modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(onClick = { finish() }, modifier = Modifier.size(34.dp)) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "Sair", tint = VrzDanger, modifier = Modifier.size(18.dp))
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    // Prominent handoff banner when a 3rd-party HTML5 video is detected (software-canvas WebView hides hardware <video>)
-                    if (videoUrl != null) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = accent.copy(alpha = 0.94f),
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 12.dp)
-                                .clickable { launchDetectedVideoInVr(videoUrl) }
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        if (videoUrl != null) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = accent.copy(alpha = 0.94f),
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 12.dp)
+                                    .clickable { launchDetectedVideoInVr(videoUrl) }
                             ) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
-                                Text("Vídeo detectado · Toque para assistir em VR", color = MaterialTheme.colorScheme.onPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Row(
+                                    Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
+                                    Text("Vídeo detectado · Toque para assistir em VR", color = MaterialTheme.colorScheme.onPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
-                    }
 
-                    if (!hudVisible.value) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = VrzSurface.copy(alpha = 0.72f),
-                            border = BorderStroke(1.dp, VrzOutline),
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(12.dp)
-                                .clickable { hudVisible.value = true }
-                        ) {
-                            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Icon(Icons.Rounded.ViewInAr, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
-                                Text("Menu VR", color = VrzText, fontSize = 11.sp)
+                        if (!hudVisible.value) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = VrzSurface.copy(alpha = 0.72f),
+                                border = BorderStroke(1.dp, VrzOutline),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(12.dp)
+                                    .clickable { hudVisible.value = true }
+                            ) {
+                                Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Icon(Icons.Rounded.ViewInAr, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                                    Text("Menu VR", color = VrzText, fontSize = 11.sp)
+                                }
                             }
                         }
-                    }
 
-                    if (showAddressDialog.value) {
-                        AlertDialog(
-                            onDismissRequest = { showAddressDialog.value = false },
-                            containerColor = VrzSurface,
-                            title = { Text("Endereço ou busca (VR)", color = VrzText) },
-                            text = {
-                                OutlinedTextField(
-                                    value = addressInput.value,
-                                    onValueChange = { addressInput.value = it },
-                                    singleLine = true,
-                                    placeholder = { Text("https:// ou termo de busca") },
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                                    keyboardActions = KeyboardActions(onGo = {
+                        if (showAddressDialog.value) {
+                            AlertDialog(
+                                onDismissRequest = { showAddressDialog.value = false },
+                                containerColor = VrzSurface,
+                                title = { Text("Endereço ou busca (VR)", color = VrzText) },
+                                text = {
+                                    OutlinedTextField(
+                                        value = addressInput.value,
+                                        onValueChange = { addressInput.value = it },
+                                        singleLine = true,
+                                        placeholder = { Text("https:// ou termo de busca") },
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                        keyboardActions = KeyboardActions(onGo = {
+                                            navigate(addressInput.value)
+                                            showAddressDialog.value = false
+                                        }),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                },
+                                confirmButton = {
+                                    Button(onClick = {
                                         navigate(addressInput.value)
                                         showAddressDialog.value = false
-                                    }),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            },
-                            confirmButton = {
-                                Button(onClick = {
-                                    navigate(addressInput.value)
-                                    showAddressDialog.value = false
-                                }) { Text("Ir") }
-                            },
-                            dismissButton = {
-                                TextButton(onClick = { showAddressDialog.value = false }) { Text("Cancelar", color = VrzTextDim) }
-                            }
-                        )
-                    }
+                                    }) { Text("Ir") }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { showAddressDialog.value = false }) { Text("Cancelar", color = VrzTextDim) }
+                                }
+                            )
+                        }
 
-                    pendingNavState.value?.let { req ->
-                        AlertDialog(
-                            onDismissRequest = { pendingNavState.value = null },
-                            containerColor = VrzSurface,
-                            title = { Text(if (req.likelyAd) "Anúncio / popup bloqueado" else "Abrir nova página?", color = VrzText) },
-                            text = { Text("${req.reason}\n${req.url.take(150)}", color = VrzTextDim, fontSize = 12.sp) },
-                            confirmButton = {
-                                Button(onClick = {
-                                    val u = req.url
-                                    pendingNavState.value = null
-                                    webView?.loadUrl(u)
-                                }) { Text("Abrir") }
-                            },
-                            dismissButton = {
-                                TextButton(onClick = { pendingNavState.value = null }) { Text("Bloquear", color = VrzTextDim) }
-                            }
-                        )
+                        pendingNavState.value?.let { req ->
+                            AlertDialog(
+                                onDismissRequest = { pendingNavState.value = null },
+                                containerColor = VrzSurface,
+                                title = { Text(if (req.likelyAd) "Anúncio / popup bloqueado" else "Abrir nova página?", color = VrzText) },
+                                text = { Text("${req.reason}\n${req.url.take(150)}", color = VrzTextDim, fontSize = 12.sp) },
+                                confirmButton = {
+                                    Button(onClick = {
+                                        val u = req.url
+                                        pendingNavState.value = null
+                                        webView?.loadUrl(u)
+                                    }) { Text("Abrir") }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { pendingNavState.value = null }) { Text("Bloquear", color = VrzTextDim) }
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -626,42 +654,113 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             }
         }
 
-        // Priority 1: 3D Floating VR Keyboard when visible
-        if (kbVisible) {
-            val kbUv = VrRoomGeometry.raycastCurvedPanel(
+        // Priority 1: Active 3D HUD panel (Keyboard / Popup Confirm / Video & Site-VR Choice / Bottom Browser Dock)
+        if (splitStereoState.value) {
+            val (hDist, hWidth, hCenterY, hCurve) = currentHudGeometry()
+            val hudUv = VrRoomGeometry.raycastCurvedPanel(
                 dx = lookVec[0], dy = lookVec[1], dz = lookVec[2],
-                distanceM = KB_DIST, widthM = KB_WIDTH, aspect = KB_ASPECT,
-                curvatureDeg = KB_CURVE_DEG, centerY = KB_CENTER_Y
+                distanceM = hDist, widthM = hWidth, aspect = KB_ASPECT,
+                curvatureDeg = hCurve, centerY = hCenterY
             )
-            val kbHit = kbUv?.let { VrFloatingKeyboard.hitTest(it.first, it.second, kbSymbols, kbShift) }
-            if (kbHit != null) {
-                // Reset WebView hover state
-                lastGazeU = -1f
-                gazeStableSinceMs = 0L
-                gazeClickedThisHold = false
-                var fuseProgress = 0f
-                if (kbHit.id != kbHoveredId) {
-                    kbHoveredId = kbHit.id
-                    kbGazeSinceMs = now
-                    kbClickedThisHold = false
-                    renderKeyboardIfNeeded(force = true)
-                } else if (!kbClickedThisHold && s.useFuseGaze) {
-                    val timeout = s.fuseTimeoutMs.coerceIn(750, 1400).toFloat().coerceAtMost(1000f)
-                    fuseProgress = ((now - kbGazeSinceMs) / timeout).coerceIn(0f, 1f)
-                    if (fuseProgress >= 1f) {
-                        kbClickedThisHold = true
-                        executeKeyboardAction(kbHit.action)
+            when (hudMode) {
+                BrowserHudMode.KEYBOARD -> {
+                    val kbHit = hudUv?.let { VrFloatingKeyboard.hitTest(it.first, it.second, kbSymbols, kbShift) }
+                    if (kbHit != null) {
+                        resetWebHover()
+                        var fuseProgress = 0f
+                        if (kbHit.id != kbHoveredId) {
+                            kbHoveredId = kbHit.id
+                            kbGazeSinceMs = now
+                            kbClickedThisHold = false
+                            renderActiveHud(force = true)
+                        } else if (!kbClickedThisHold && s.useFuseGaze) {
+                            val timeout = s.fuseTimeoutMs.coerceIn(750, 1400).toFloat().coerceAtMost(1000f)
+                            fuseProgress = ((now - kbGazeSinceMs) / timeout).coerceIn(0f, 1f)
+                            if (fuseProgress >= 1f) {
+                                kbClickedThisHold = true
+                                executeKeyboardAction(kbHit.action)
+                            }
+                        }
+                        kbHoveredHit = kbHit
+                        updateGazeUi(fuseProgress, true, forceReticle = true)
+                        return
+                    } else if (kbHoveredId.isNotEmpty() || kbHoveredHit != null) {
+                        kbHoveredId = ""
+                        kbHoveredHit = null
+                        kbGazeSinceMs = 0L
+                        kbClickedThisHold = false
+                        renderActiveHud(force = true)
                     }
                 }
-                kbHoveredHit = kbHit
-                updateGazeUi(fuseProgress, true, forceReticle = true)
-                return
-            } else if (kbHoveredId.isNotEmpty() || kbHoveredHit != null) {
-                kbHoveredId = ""
-                kbHoveredHit = null
-                kbGazeSinceMs = 0L
-                kbClickedThisHold = false
-                renderKeyboardIfNeeded(force = true)
+                BrowserHudMode.POPUP_CONFIRM, BrowserHudMode.VIDEO_CHOICE -> {
+                    val hasCancel = hudMode == BrowserHudMode.VIDEO_CHOICE
+                    val dHit = hudUv?.let { VrBrowserHud.hitTestDialog(it.first, it.second, hasCancel) }
+                    if (dHit != null) {
+                        resetWebHover()
+                        var fuseProgress = 0f
+                        if (dHit.key != dialogHoveredKey) {
+                            dialogHoveredKey = dHit.key
+                            dialogGazeSinceMs = now
+                            dialogClickedThisHold = false
+                            renderActiveHud(force = true)
+                        } else if (!dialogClickedThisHold) {
+                            fuseProgress = ((now - dialogGazeSinceMs) / 900f).coerceIn(0f, 1f)
+                            if (fuseProgress >= 1f) {
+                                dialogClickedThisHold = true
+                                executeDialogAction(dHit.action)
+                            }
+                        }
+                        dialogHoveredHit = dHit
+                        updateGazeUi(fuseProgress, true, forceReticle = true)
+                        return
+                    } else {
+                        if (dialogHoveredKey.isNotEmpty() || dialogHoveredHit != null) {
+                            dialogHoveredKey = ""
+                            dialogHoveredHit = null
+                            dialogGazeSinceMs = 0L
+                            dialogClickedThisHold = false
+                            renderActiveHud(force = true)
+                        }
+                        updateGazeUi(0f, false, forceReticle = true)
+                        return
+                    }
+                }
+                BrowserHudMode.DOCK -> {
+                    val bannerInteractive = sitePlayerExpanded || siteVrAvailableState.value || detectedVideoUrlState.value != null
+                    val dHit = hudUv?.let { VrBrowserHud.hitTestDock(it.first, it.second, bannerInteractive) }
+                    if (dHit != null) {
+                        resetWebHover()
+                        var fuseProgress = 0f
+                        if (dHit.key != dockHoveredKey) {
+                            dockHoveredKey = dHit.key
+                            dockHoveredTooltip = dHit.tooltip
+                            dockGazeSinceMs = now
+                            dockClickedThisHold = false
+                            renderActiveHud(force = true)
+                        } else if (!dockClickedThisHold && s.useFuseGaze) {
+                            fuseProgress = ((now - dockGazeSinceMs) / 850f).coerceIn(0f, 1f)
+                            if (fuseProgress >= 1f) {
+                                dockClickedThisHold = true
+                                executeDockAction(dHit.action)
+                            }
+                        }
+                        dockHoveredHit = dHit
+                        updateGazeUi(fuseProgress, true, forceReticle = true)
+                        return
+                    } else if (dockHoveredKey.isNotEmpty() || dockHoveredHit != null) {
+                        dockHoveredKey = ""
+                        dockHoveredTooltip = ""
+                        dockHoveredHit = null
+                        dockGazeSinceMs = 0L
+                        dockClickedThisHold = false
+                        renderActiveHud(force = true)
+                    }
+                    // Refresh transient notice expiration cleanly
+                    if (noticeText.isNotEmpty() && now >= noticeUntilMs) {
+                        noticeText = ""
+                        renderActiveHud(force = true)
+                    }
+                }
             }
         }
 
@@ -675,13 +774,13 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             lastGazeU = -1f
             gazeStableSinceMs = 0L
             gazeClickedThisHold = false
-            updateGazeUi(0f, false, forceReticle = kbVisible)
+            updateGazeUi(0f, false, forceReticle = splitStereoState.value)
             return
         }
 
         val (u, v) = hit
         if (!s.useFuseGaze) {
-            updateGazeUi(0f, true, forceReticle = kbVisible)
+            updateGazeUi(0f, true, forceReticle = splitStereoState.value)
             return
         }
 
@@ -691,16 +790,204 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             lastGazeV = v
             gazeStableSinceMs = now
             gazeClickedThisHold = false
-            updateGazeUi(0f, true, forceReticle = kbVisible)
+            updateGazeUi(0f, true, forceReticle = splitStereoState.value)
         } else if (!gazeClickedThisHold) {
             val timeout = s.fuseTimeoutMs.coerceIn(700, 3000).toFloat()
             val progress = ((now - gazeStableSinceMs) / timeout).coerceIn(0f, 1f)
-            updateGazeUi(progress, true, forceReticle = kbVisible)
+            updateGazeUi(progress, true, forceReticle = splitStereoState.value)
             if (progress >= 1f) {
                 gazeClickedThisHold = true
                 dispatchClickAtUv(u, v)
             }
         }
+    }
+
+    private fun resetWebHover() {
+        lastGazeU = -1f
+        gazeStableSinceMs = 0L
+        gazeClickedThisHold = false
+    }
+
+    private fun currentHudGeometry(): FloatArray = when (hudMode) {
+        BrowserHudMode.KEYBOARD -> floatArrayOf(KB_DIST, KB_WIDTH, KB_CENTER_Y, KB_CURVE_DEG)
+        BrowserHudMode.POPUP_CONFIRM, BrowserHudMode.VIDEO_CHOICE -> floatArrayOf(DIALOG_DIST, DIALOG_WIDTH, DIALOG_CENTER_Y, DIALOG_CURVE_DEG)
+        BrowserHudMode.DOCK -> floatArrayOf(DOCK_DIST, DOCK_WIDTH, DOCK_CENTER_Y, DOCK_CURVE_DEG)
+    }
+
+    private fun showNotice(msg: String) {
+        if (splitStereoState.value) {
+            noticeText = msg
+            noticeUntilMs = SystemClock.uptimeMillis() + 2600L
+            renderActiveHud(force = true)
+        } else {
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun requestPopupConfirmation(targetUrl: String, reason: String) {
+        if (AdBlockEngine.isLikelyAdUrl(targetUrl, urlState.value, settingsState.value.adBlockLevel)) {
+            blockedCountState.intValue += 1
+            showNotice("Anúncio bloqueado")
+            return
+        }
+        pendingNavState.value = PendingNavigation(targetUrl, reason, false, true)
+        if (splitStereoState.value) {
+            hudMode = BrowserHudMode.POPUP_CONFIRM
+            dialogHoveredKey = ""
+            dialogHoveredHit = null
+            dialogGazeSinceMs = 0L
+            dialogClickedThisHold = false
+            renderActiveHud(force = true)
+            syncRenderer()
+        }
+    }
+
+    private fun openVideoChoiceDialog() {
+        hudMode = BrowserHudMode.VIDEO_CHOICE
+        dialogHoveredKey = ""
+        dialogHoveredHit = null
+        dialogGazeSinceMs = 0L
+        dialogClickedThisHold = false
+        renderActiveHud(force = true)
+        syncRenderer()
+    }
+
+    private fun activateSiteVrMode() {
+        val wv = webView ?: return
+        wv.evaluateJavascript("(function(){ return window.__vrzActivateSiteVr ? window.__vrzActivateSiteVr() : 'NONE'; })()") { res ->
+            if (res == null || res.contains("NONE")) {
+                expandSiteVideo(true)
+            } else {
+                showNotice("Modo VR do site ativado")
+            }
+        }
+    }
+
+    private fun expandSiteVideo(expand: Boolean) {
+        val wv = webView ?: return
+        val flag = if (expand) "true" else "false"
+        wv.evaluateJavascript("(function(){ return window.__vrzExpandSiteVideo ? window.__vrzExpandSiteVideo($flag) : 'ERR'; })()") { res ->
+            if (expand && res != null && res.contains("EXPANDED")) {
+                sitePlayerExpanded = true
+                showNotice("Player do site expandido")
+            } else if (!expand) {
+                sitePlayerExpanded = false
+                showNotice("Página restaurada")
+            } else {
+                showNotice("Dê play no vídeo do site primeiro")
+            }
+            renderActiveHud(force = true)
+        }
+    }
+
+    private fun executeDockAction(action: VrBrowserHud.DockAction) {
+        val wv = webView
+        val app = application as PlayerVrzApp
+        when (action) {
+            VrBrowserHud.DockAction.TOP_BANNER -> {
+                if (sitePlayerExpanded) {
+                    expandSiteVideo(false)
+                } else {
+                    openVideoChoiceDialog()
+                }
+            }
+            VrBrowserHud.DockAction.BACK -> if (wv?.canGoBack() == true) { wv.goBack(); showNotice("Voltando...") }
+            VrBrowserHud.DockAction.FORWARD -> if (wv?.canGoForward() == true) { wv.goForward(); showNotice("Avançando...") }
+            VrBrowserHud.DockAction.RELOAD -> { wv?.reload(); showNotice("Recarregando...") }
+            VrBrowserHud.DockAction.SCROLL_UP -> { wv?.scrollBy(0, -440) }
+            VrBrowserHud.DockAction.SCROLL_DOWN -> { wv?.scrollBy(0, 440) }
+            VrBrowserHud.DockAction.KEYBOARD -> {
+                openVrKeyboard(initialText = urlState.value, urlMode = true)
+                return
+            }
+            VrBrowserHud.DockAction.INVERT_PITCH -> {
+                val next = !settingsState.value.invertVerticalLook
+                settingsState.value = settingsState.value.copy(invertVerticalLook = next)
+                lifecycleScope.launch { app.store.saveInvertVerticalLook(next) }
+                showNotice(if (next) "Câmera vertical: Invertida" else "Câmera vertical: Normal")
+                syncRenderer()
+            }
+            VrBrowserHud.DockAction.DESKTOP -> {
+                desktopModeState.value = !desktopModeState.value
+                wv?.settings?.userAgentString = if (desktopModeState.value) DESKTOP_UA else null
+                currentUserAgent = wv?.settings?.userAgentString ?: StreamDataSourceFactory.DEFAULT_MOBILE_UA
+                wv?.reload()
+                showNotice(if (desktopModeState.value) "Modo PC ativado" else "Modo Mobile ativado")
+            }
+            VrBrowserHud.DockAction.RECENTER -> triggerRecenterWithFeedback(SystemClock.uptimeMillis())
+            VrBrowserHud.DockAction.VIDEO_CHOICE -> {
+                if (detectedVideoUrlState.value != null || siteVrAvailableState.value) {
+                    openVideoChoiceDialog()
+                } else {
+                    expandSiteVideo(true)
+                }
+                return
+            }
+            VrBrowserHud.DockAction.OPEN_2D -> {
+                startActivity(WebPlayerActivity.createIntent(this, urlState.value))
+                finish()
+                return
+            }
+            VrBrowserHud.DockAction.EXIT -> {
+                finish()
+                return
+            }
+        }
+        renderActiveHud(force = true)
+    }
+
+    private fun executeDialogAction(action: VrBrowserHud.DialogAction) {
+        when (hudMode) {
+            BrowserHudMode.POPUP_CONFIRM -> {
+                val req = pendingNavState.value
+                pendingNavState.value = null
+                hudMode = BrowserHudMode.DOCK
+                dialogHoveredKey = ""
+                dialogHoveredHit = null
+                if (action == VrBrowserHud.DialogAction.PRIMARY && req != null) {
+                    webView?.loadUrl(req.url)
+                    showNotice("Abrindo página...")
+                } else {
+                    blockedCountState.intValue += 1
+                    showNotice("Nova página bloqueada")
+                }
+            }
+            BrowserHudMode.VIDEO_CHOICE -> {
+                val videoUrl = detectedVideoUrlState.value
+                val hasSiteVr = siteVrAvailableState.value
+                hudMode = BrowserHudMode.DOCK
+                dialogHoveredKey = ""
+                dialogHoveredHit = null
+                when (action) {
+                    VrBrowserHud.DialogAction.CANCEL -> Unit
+                    VrBrowserHud.DialogAction.PRIMARY -> {
+                        if (hasSiteVr) {
+                            activateSiteVrMode()
+                        } else if (videoUrl != null) {
+                            launchDetectedVideoInVr(videoUrl)
+                            return
+                        } else {
+                            expandSiteVideo(true)
+                        }
+                    }
+                    VrBrowserHud.DialogAction.SECONDARY -> {
+                        if (hasSiteVr) {
+                            if (videoUrl != null) {
+                                launchDetectedVideoInVr(videoUrl)
+                                return
+                            } else {
+                                showNotice("Dê play no vídeo primeiro")
+                            }
+                        } else {
+                            expandSiteVideo(true)
+                        }
+                    }
+                }
+            }
+            else -> Unit
+        }
+        renderActiveHud(force = true)
+        syncRenderer()
     }
 
     private fun updateGazeUi(progress: Float, onHit: Boolean, forceReticle: Boolean = false, topAlpha: Float? = null) {
@@ -734,41 +1021,118 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     }
 
     private fun openVrKeyboard(initialText: String, urlMode: Boolean) {
-        kbVisible = true
+        hudMode = BrowserHudMode.KEYBOARD
         kbModeUrl = urlMode
         kbText = initialText
         kbHoveredId = ""
         kbHoveredHit = null
         kbGazeSinceMs = 0L
         kbClickedThisHold = false
-        renderKeyboardIfNeeded(force = true)
+        renderActiveHud(force = true)
         syncRenderer()
     }
 
     private fun closeVrKeyboard() {
-        kbVisible = false
+        hudMode = BrowserHudMode.DOCK
         kbHoveredId = ""
         kbHoveredHit = null
         kbGazeSinceMs = 0L
         kbClickedThisHold = false
+        renderActiveHud(force = true)
         syncRenderer()
     }
 
     private fun renderKeyboardIfNeeded(force: Boolean = false) {
-        val sig = "$kbText|$kbModeUrl|$kbShift|$kbSymbols|$kbHoveredId"
-        if (!force && sig == lastKbSignature) return
-        lastKbSignature = sig
+        renderActiveHud(force)
+    }
+
+    private fun renderActiveHud(force: Boolean = false) {
         val target = if (useKbBufferA) kbBitmapA else kbBitmapB
-        VrFloatingKeyboard.draw(
-            target,
-            VrFloatingKeyboard.State(
-                text = kbText,
-                urlMode = kbModeUrl,
-                shift = kbShift,
-                symbols = kbSymbols,
-                hoveredId = kbHoveredId
-            )
-        )
+        when (hudMode) {
+            BrowserHudMode.KEYBOARD -> {
+                val sig = "KB|$kbText|$kbModeUrl|$kbShift|$kbSymbols|$kbHoveredId"
+                if (!force && sig == lastKbSignature) return
+                lastKbSignature = sig
+                VrFloatingKeyboard.draw(
+                    target,
+                    VrFloatingKeyboard.State(
+                        text = kbText,
+                        urlMode = kbModeUrl,
+                        shift = kbShift,
+                        symbols = kbSymbols,
+                        hoveredId = kbHoveredId
+                    )
+                )
+            }
+            BrowserHudMode.POPUP_CONFIRM -> {
+                val req = pendingNavState.value
+                val host = req?.url?.let { AdBlockEngine.extractHost(it) }.orEmpty().ifBlank { "site externo" }
+                val sig = "POP|$host|$dialogHoveredKey"
+                if (!force && sig == lastKbSignature) return
+                lastKbSignature = sig
+                VrBrowserHud.drawDialog(
+                    target,
+                    VrBrowserHud.DialogState(
+                        title = "Abrir nova página?",
+                        body = "O site tentou abrir: $host\nDeseja permitir ou bloquear esta janela?",
+                        primaryLabel = "Abrir",
+                        secondaryLabel = "Bloquear",
+                        cancelLabel = null,
+                        primaryDanger = false,
+                        hoveredKey = dialogHoveredKey
+                    )
+                )
+            }
+            BrowserHudMode.VIDEO_CHOICE -> {
+                val hasSiteVr = siteVrAvailableState.value
+                val sig = "VC|$hasSiteVr|$siteVrLabel|$dialogHoveredKey"
+                if (!force && sig == lastKbSignature) return
+                lastKbSignature = sig
+                VrBrowserHud.drawDialog(
+                    target,
+                    if (hasSiteVr) {
+                        VrBrowserHud.DialogState(
+                            title = "Modo VR do site disponível",
+                            body = "Quer ativar o player VR do próprio site ou abrir no Player VR do app?",
+                            primaryLabel = "Usar VR do site",
+                            secondaryLabel = "Player do app",
+                            cancelLabel = "Cancelar",
+                            hoveredKey = dialogHoveredKey
+                        )
+                    } else {
+                        VrBrowserHud.DialogState(
+                            title = "Como assistir este vídeo?",
+                            body = "Use o Player VR 3D do app ou expanda o player direto do site.",
+                            primaryLabel = "Player VR",
+                            secondaryLabel = "Player do site",
+                            cancelLabel = "Cancelar",
+                            hoveredKey = dialogHoveredKey
+                        )
+                    }
+                )
+            }
+            BrowserHudMode.DOCK -> {
+                val now = SystemClock.uptimeMillis()
+                val activeNotice = if (now < noticeUntilMs) noticeText else ""
+                val sig = "DK|${blockedCountState.intValue}|${detectedVideoUrlState.value != null}|${siteVrAvailableState.value}|$sitePlayerExpanded|${settingsState.value.invertVerticalLook}|${desktopModeState.value}|$activeNotice|$dockHoveredKey"
+                if (!force && sig == lastKbSignature) return
+                lastKbSignature = sig
+                VrBrowserHud.drawDock(
+                    target,
+                    VrBrowserHud.DockState(
+                        blockedCount = blockedCountState.intValue,
+                        videoDetected = detectedVideoUrlState.value != null,
+                        siteVrAvailable = siteVrAvailableState.value,
+                        sitePlayerExpanded = sitePlayerExpanded,
+                        invertVerticalLook = settingsState.value.invertVerticalLook,
+                        desktopMode = desktopModeState.value,
+                        noticeText = activeNotice,
+                        hoveredKey = dockHoveredKey,
+                        hoveredTooltip = dockHoveredTooltip
+                    )
+                )
+            }
+        }
         renderer?.submitHudBitmap(target)
         useKbBufferA = !useKbBufferA
     }
@@ -892,11 +1256,14 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                         triggerRecenterWithFeedback(SystemClock.uptimeMillis())
                         return true
                     }
-                    if (kbVisible) {
-                        val activeKbHit = kbHoveredHit
-                        if (activeKbHit != null) {
-                            executeKeyboardAction(activeKbHit.action)
-                            return true
+                    if (splitStereoState.value) {
+                        when (hudMode) {
+                            BrowserHudMode.KEYBOARD -> kbHoveredHit?.let { executeKeyboardAction(it.action); return true }
+                            BrowserHudMode.POPUP_CONFIRM, BrowserHudMode.VIDEO_CHOICE -> {
+                                dialogHoveredHit?.let { executeDialogAction(it.action); return true }
+                                return true
+                            }
+                            BrowserHudMode.DOCK -> dockHoveredHit?.let { executeDockAction(it.action); return true }
                         }
                     }
                     renderer?.getLookDirection(lookVec)
@@ -904,9 +1271,9 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                         lookVec[0], lookVec[1], lookVec[2],
                         PANEL_DIST, PANEL_WIDTH, WEB_W.toFloat() / WEB_H.toFloat(), PANEL_CURVE, PANEL_CENTER_Y
                     )
-                    if (hit != null && !hudVisible.value) {
+                    if (hit != null && (splitStereoState.value || !hudVisible.value)) {
                         dispatchClickAtUv(hit.first, hit.second)
-                    } else {
+                    } else if (!splitStereoState.value) {
                         hudVisible.value = !hudVisible.value
                     }
                 }
@@ -937,12 +1304,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             fun onPopupRequest(targetUrl: String) {
                 runOnUiThread {
                     if (targetUrl.isBlank()) return@runOnUiThread
-                    val ad = AdBlockEngine.isLikelyAdUrl(targetUrl, urlState.value, settingsState.value.adBlockLevel)
-                    if (ad) {
-                        blockedCountState.intValue += 1
-                    } else {
-                        pendingNavState.value = PendingNavigation(targetUrl, "A página tentou abrir outra janela.", false, true)
-                    }
+                    requestPopupConfirmation(targetUrl, "A página tentou abrir outra janela.")
                 }
             }
 
@@ -954,8 +1316,22 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             @JavascriptInterface
             fun onInputFocus(currentValue: String) {
                 runOnUiThread {
-                    if (splitStereoState.value) {
+                    if (splitStereoState.value && hudMode != BrowserHudMode.POPUP_CONFIRM && hudMode != BrowserHudMode.VIDEO_CHOICE) {
                         openVrKeyboard(initialText = currentValue, urlMode = false)
+                    }
+                }
+            }
+
+            @JavascriptInterface
+            fun onSiteVrDetected(label: String) {
+                runOnUiThread {
+                    siteVrAvailableState.value = true
+                    siteVrLabel = label.ifBlank { "Modo VR do site" }
+                    if (splitStereoState.value && !siteVrPromptedThisPage && hudMode == BrowserHudMode.DOCK) {
+                        siteVrPromptedThisPage = true
+                        openVideoChoiceDialog()
+                    } else {
+                        renderActiveHud(force = true)
                     }
                 }
             }
@@ -977,6 +1353,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                         detectedVideoForceHls = detectedVideoForceHls && detectedVideoUrlState.value == streamUrl || isHls
                         detectedVideoUrlState.value = streamUrl
                         if (cleanLabel.isNotBlank()) titleState.value = cleanLabel
+                        renderActiveHud(force = true)
                     } else {
                         blockedCountState.intValue += 1
                     }
@@ -992,7 +1369,14 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                     detectedVideoUrlState.value = null
                     detectedVideoForceHls = false
                     detectedVideoHeaders = emptyMap()
+                    siteVrAvailableState.value = false
+                    siteVrPromptedThisPage = false
+                    sitePlayerExpanded = false
+                    if (hudMode == BrowserHudMode.VIDEO_CHOICE) {
+                        hudMode = BrowserHudMode.DOCK
+                    }
                     browserStore.recordVisitedHost(AdBlockEngine.extractHost(url), settingsState.value.privateSession)
+                    renderActiveHud(force = true)
                 }
             }
 
@@ -1047,7 +1431,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                     AdBlockEngine.isLikelyAdUrl(targetUrl, urlState.value, settingsState.value.adBlockLevel)
                 ) {
                     blockedCountState.intValue += 1
-                    Toast.makeText(this@VrBrowserActivity, "Redirecionamento de anúncio bloqueado", Toast.LENGTH_SHORT).show()
+                    showNotice("Redirecionamento de anúncio bloqueado")
                     return true
                 }
                 return false
@@ -1096,11 +1480,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
                 val extra = view?.hitTestResult?.extra.orEmpty()
                 if (extra.startsWith("http")) {
-                    if (AdBlockEngine.isLikelyAdUrl(extra, urlState.value, settingsState.value.adBlockLevel)) {
-                        blockedCountState.intValue += 1
-                    } else {
-                        pendingNavState.value = PendingNavigation(extra, "Abrir popup / nova página?", false, true)
-                    }
+                    requestPopupConfirmation(extra, "Abrir popup / nova página?")
                     return false
                 }
                 // Trap anonymous JS popunders cleanly
@@ -1111,11 +1491,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                             val popupUrl = r?.url?.toString().orEmpty()
                             v?.destroy()
                             if (popupUrl.startsWith("http")) {
-                                if (AdBlockEngine.isLikelyAdUrl(popupUrl, urlState.value, settingsState.value.adBlockLevel)) {
-                                    blockedCountState.intValue += 1
-                                } else {
-                                    pendingNavState.value = PendingNavigation(popupUrl, "A página tentou abrir outra janela.", false, true)
-                                }
+                                requestPopupConfirmation(popupUrl, "A página tentou abrir outra janela.")
                             }
                             return true
                         }
@@ -1182,6 +1558,8 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
 
     private fun syncRenderer() {
         val prev = renderer?.config
+        val (hDist, hWidth, hCenterY, hCurve) = currentHudGeometry()
+        val hudActive = splitStereoState.value
         renderer?.config = VrRenderConfig(
             settings = settingsState.value,
             splitStereo = splitStereoState.value,
@@ -1194,15 +1572,15 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             browserCurveDeg = PANEL_CURVE,
             gazeProgress = prev?.gazeProgress ?: 0f,
             showGazeOnHit = prev?.showGazeOnHit ?: false,
-            forceShowReticle = kbVisible,
+            forceShowReticle = hudActive,
             physicalXdpi = resources.displayMetrics.xdpi,
-            hudEnabled = kbVisible,
-            hudDistanceM = KB_DIST,
-            hudWidthM = KB_WIDTH,
-            hudCenterY = KB_CENTER_Y,
-            hudCurveDeg = KB_CURVE_DEG,
+            hudEnabled = hudActive,
+            hudDistanceM = hDist,
+            hudWidthM = hWidth,
+            hudCenterY = hCenterY,
+            hudCurveDeg = hCurve,
             hudAspect = KB_ASPECT,
-            hudAlphaTarget = if (kbVisible) 1f else 0f,
+            hudAlphaTarget = if (hudActive) 1f else 0f,
             topRecenterEnabled = splitStereoState.value,
             topRecenterAlphaTarget = prev?.topRecenterAlphaTarget ?: 0.78f
         )
@@ -1260,6 +1638,8 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
         running = true
         renderer?.resetInitialPose()
         renderTopBarIfNeeded(force = true, hovered = false, progress = 0f, now = SystemClock.uptimeMillis())
+        syncRenderer()
+        renderActiveHud(force = true)
         webView?.onResume()
         glSurfaceView?.onResume()
         rotationSensor?.let { sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }

@@ -89,6 +89,9 @@ object AdBlockEngine {
         if (adPathHints.any { low.contains(it) }) {
             return true
         }
+        if (low.contains("?pb=") && low.contains("&pbc=") || low.contains("/css/a/") || low.contains("/js/a/")) {
+            return true
+        }
         if (level == AdBlockLevel.AGGRESSIVE && pageUrl != null && host.isNotBlank() && !isSameSite(url, pageUrl)) {
             val isScriptOrTrack = low.contains(".js") && (low.contains("ad") || low.contains("pop") || low.contains("track") || low.contains("pixel") || low.contains("beacon"))
             if (isScriptOrTrack) return true
@@ -453,10 +456,77 @@ object AdBlockEngine {
     document.addEventListener('click', notifyEditable, true);
   }
 
+  // 8. Detect site-native VR player button (Cardboard / Enter VR / WebXR / 360) and provide safe activation helpers
+  var siteVrReported = false;
+  function findSiteVrButton() {
+    var selectors = '.ytp-vr-button, [data-vr], [data-action*="vr" i], [aria-label*="enter vr" i], [aria-label*="modo vr" i], [aria-label*="cardboard" i], [title*="enter vr" i], [title*="modo vr" i], [title*="cardboard" i], [class*="vr-button" i], [class*="vr-mode" i], [class*="cardboard" i], button, a';
+    var nodes = document.querySelectorAll(selectors);
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (!el || !el.getBoundingClientRect) continue;
+      var tag = (el.tagName || '').toUpperCase();
+      if (tag === 'A' && el.getAttribute('href') && /^https?:\/\//i.test(el.getAttribute('href'))) {
+        if (isCrossHost(el.getAttribute('href'))) continue;
+      }
+      var r = el.getBoundingClientRect();
+      if (r.width < 12 || r.height < 12) continue;
+      var meta = ((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '') + ' ' + (el.className || '') + ' ' + (el.innerText || '')).trim();
+      if (meta.length > 80) continue;
+      if (/\b(enter\s*vr|vr\s*mode|modo\s*vr|cardboard|webxr|assistir\s*em\s*vr|360\s*vr)\b/i.test(meta)) {
+        return el;
+      }
+    }
+    return null;
+  }
+
+  function scanSiteVr() {
+    if (siteVrReported || !(bridge && bridge.onSiteVrDetected)) return;
+    try {
+      var btn = findSiteVrButton();
+      if (btn) {
+        siteVrReported = true;
+        var label = ((btn.getAttribute('aria-label') || btn.getAttribute('title') || btn.innerText || 'Modo VR do site') + '').trim().slice(0, 40);
+        bridge.onSiteVrDetected(label);
+      }
+    } catch(e) {}
+  }
+
+  window.__vrzActivateSiteVr = function() {
+    try {
+      var btn = findSiteVrButton();
+      if (btn && btn.click) {
+        btn.click();
+        return 'CLICKED';
+      }
+    } catch(e) {}
+    return 'NONE';
+  };
+
+  window.__vrzExpandSiteVideo = function(expand) {
+    try {
+      var v = document.querySelector('video');
+      if (!expand) {
+        if (window.__vrzPrevStyle && window.__vrzExpandedEl) {
+          window.__vrzExpandedEl.setAttribute('style', window.__vrzPrevStyle);
+        }
+        window.__vrzExpandedEl = null;
+        window.__vrzPrevStyle = '';
+        return 'RESTORED';
+      }
+      if (!v) return 'NO_VIDEO';
+      window.__vrzExpandedEl = v;
+      window.__vrzPrevStyle = v.getAttribute('style') || '';
+      v.setAttribute('style', 'position:fixed !important;inset:0 !important;width:100vw !important;height:100vh !important;max-width:none !important;max-height:none !important;z-index:2147483647 !important;background:#000 !important;object-fit:contain !important;margin:0 !important;padding:0 !important;');
+      if (v.play) v.play().catch(function() {});
+      return 'EXPANDED';
+    } catch(e) { return 'ERR'; }
+  };
+
   function runAll() {
     hidePromoBanners();
     killInvisibleOverlays();
     scanVideos();
+    scanSiteVr();
   }
   window.__vrzScan = runAll;
 
