@@ -3,6 +3,7 @@ package io.playervrz.app.player
 import android.content.Context
 import android.net.Uri
 import android.webkit.CookieManager
+import android.webkit.WebSettings
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -17,16 +18,26 @@ import java.util.Locale
 
 /**
  * Shared HTTP/local DataSource builder for both VrPlayerActivity and RegularPlayerActivity.
- * - Sends real browser User-Agent, Referer, Origin, and merged WebView cookies.
- * - Enables cross-protocol redirects and constant-bitrate seeking.
- * - Lets ExoPlayer auto-sniff MP4/WebM/MKV/TS instead of forcing a wrong MIME type
- *   (which previously triggered PARSING_CONTAINER_UNSUPPORTED on AnimeFire / Blogger streams).
- * - Supports an explicit HLS retry mode for extension-less .m3u8 playlists.
+ * - Uses the device's real Android WebView User-Agent so Cloudflare/CDN tokens match the browser session.
+ * - Deduplicates cookies across media URL, referer, origins, and root domain.
+ * - Supports retry modes for Origin, root-only Referer, no Referer, no Cookies, default UA, and HLS fallback.
  */
 object StreamDataSourceFactory {
 
     const val DEFAULT_MOBILE_UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
+
+    @Volatile
+    private var cachedDeviceUa: String? = null
+
+    fun resolveDefaultUserAgent(context: Context): String {
+        cachedDeviceUa?.takeIf { it.isNotBlank() }?.let { return it }
+        return runCatching {
+            WebSettings.getDefaultUserAgent(context)
+        }.getOrNull()?.takeIf { it.isNotBlank() }?.also {
+            cachedDeviceUa = it
+        } ?: DEFAULT_MOBILE_UA
+    }
 
     private val skippedHeaders = setOf(
         "host", "content-length", "connection", "accept-encoding", "range", "if-range", "transfer-encoding"
@@ -41,17 +52,20 @@ object StreamDataSourceFactory {
         extraHeaders: Map<String, String> = emptyMap(),
         stripOriginReferer: Boolean = false,
         originOnlyReferer: Boolean = false,
+        includeOrigin: Boolean = false,
+        stripCookies: Boolean = false,
         useDefaultUa: Boolean = false,
         forceHls: Boolean = false
     ): MediaSource {
         val parsed = Uri.parse(mediaUri)
+        val deviceUa = resolveDefaultUserAgent(context)
         val ua = if (useDefaultUa) {
-            DEFAULT_MOBILE_UA
+            deviceUa
         } else {
             userAgent?.takeIf { it.isNotBlank() }
                 ?: extraHeaders.entries.firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value
                     ?.takeIf { it.isNotBlank() }
-                ?: DEFAULT_MOBILE_UA
+                ?: deviceUa
         }
 
         val requestProps = linkedMapOf<String, String>()
@@ -76,6 +90,9 @@ object StreamDataSourceFactory {
             }
         } else if (!stripOriginReferer && !baseReferer.isNullOrBlank()) {
             requestProps["Referer"] = baseReferer
+            if (includeOrigin && requestProps.keys.none { it.equals("origin", ignoreCase = true) }) {
+                originFromUrl(baseReferer)?.let { requestProps["Origin"] = it }
+            }
         }
 
         if (requestProps.keys.none { it.equals("accept", ignoreCase = true) }) {
@@ -97,7 +114,7 @@ object StreamDataSourceFactory {
                     requestProps["Sec-Fetch-Dest"] = "video"
                 }
                 if (requestProps.keys.none { it.equals("sec-fetch-mode", ignoreCase = true) }) {
-                    requestProps["Sec-Fetch-Mode"] = "no-cors"
+                    requestProps["Sec-Fetch-Mode"] = if (includeOrigin) "cors" else "no-cors"
                 }
                 if (requestProps.keys.none { it.equals("sec-fetch-site", ignoreCase = true) }) {
                     requestProps["Sec-Fetch-Site"] = fetchSite
@@ -105,21 +122,11 @@ object StreamDataSourceFactory {
             }
         }
 
-        val cookieParts = linkedSetOf<String>()
-        extraHeaders.entries.firstOrNull { it.key.equals("cookie", ignoreCase = true) }?.value
-            ?.takeIf { it.isNotBlank() }?.let { cookieParts.add(it.trim()) }
-        runCatching {
-            val cm = CookieManager.getInstance()
-            cm.getCookie(mediaUri)?.takeIf { it.isNotBlank() }?.let { cookieParts.add(it.trim()) }
-            if (!baseReferer.isNullOrBlank()) {
-                cm.getCookie(baseReferer)?.takeIf { it.isNotBlank() }?.let { cookieParts.add(it.trim()) }
-                originFromUrl(baseReferer)?.let { root ->
-                    cm.getCookie(root)?.takeIf { it.isNotBlank() }?.let { cookieParts.add(it.trim()) }
-                }
+        if (!stripCookies) {
+            val mergedCookie = collectMergedCookies(mediaUri, baseReferer, extraHeaders)
+            if (mergedCookie.isNotBlank()) {
+                requestProps["Cookie"] = mergedCookie
             }
-        }
-        if (cookieParts.isNotEmpty()) {
-            requestProps["Cookie"] = cookieParts.joinToString("; ")
         }
 
         val httpFactory = DefaultHttpDataSource.Factory()
@@ -145,6 +152,55 @@ object StreamDataSourceFactory {
         val extractors = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)
         return DefaultMediaSourceFactory(dataSourceFactory, extractors).createMediaSource(itemBuilder.build())
     }
+
+    private fun collectMergedCookies(
+        mediaUri: String,
+        baseReferer: String?,
+        extraHeaders: Map<String, String>
+    ): String {
+        val cookieMap = linkedMapOf<String, String>()
+        fun absorb(raw: String?) {
+            if (raw.isNullOrBlank()) return
+            for (part in raw.split(';')) {
+                val trimmed = part.trim()
+                val eq = trimmed.indexOf('=')
+                if (eq > 0) {
+                    val name = trimmed.substring(0, eq).trim()
+                    val value = trimmed.substring(eq + 1).trim()
+                    if (name.isNotBlank()) cookieMap[name] = value
+                }
+            }
+        }
+        absorb(extraHeaders.entries.firstOrNull { it.key.equals("cookie", ignoreCase = true) }?.value)
+        runCatching {
+            val cm = CookieManager.getInstance()
+            val lookupUrls = linkedSetOf<String>()
+            lookupUrls.add(mediaUri)
+            originFromUrl(mediaUri)?.let {
+                lookupUrls.add(it)
+                rootDomainOrigin(it)?.let(lookupUrls::add)
+            }
+            if (!baseReferer.isNullOrBlank()) {
+                lookupUrls.add(baseReferer)
+                originFromUrl(baseReferer)?.let {
+                    lookupUrls.add(it)
+                    rootDomainOrigin(it)?.let(lookupUrls::add)
+                }
+            }
+            for (u in lookupUrls) {
+                absorb(cm.getCookie(u))
+            }
+        }
+        return cookieMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
+    private fun rootDomainOrigin(originUrl: String): String? = runCatching {
+        val u = Uri.parse(originUrl)
+        val scheme = u.scheme ?: return@runCatching null
+        val host = u.host ?: return@runCatching null
+        val parts = host.split('.')
+        if (parts.size <= 2) null else "$scheme://${parts.takeLast(2).joinToString(".")}"
+    }.getOrNull()
 
     private fun sameRootDomain(a: String, b: String): Boolean {
         val partsA = a.split('.').takeLast(2)

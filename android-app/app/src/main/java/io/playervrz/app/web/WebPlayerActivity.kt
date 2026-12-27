@@ -1151,7 +1151,7 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
             holder.webView?.settings?.apply {
                 textZoom = textZoomState.intValue.coerceIn(50, 250)
                 userAgentString = if (desktopModeState.value) DESKTOP_UA else null
-                holder.userAgent = userAgentString ?: StreamDataSourceFactory.DEFAULT_MOBILE_UA
+                holder.userAgent = userAgentString ?: StreamDataSourceFactory.resolveDefaultUserAgent(this@WebPlayerActivity)
             }
         }
     }
@@ -1177,7 +1177,7 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
             displayZoomControls = false
             textZoom = textZoomState.intValue.coerceIn(50, 250)
             if (desktopModeState.value) userAgentString = DESKTOP_UA
-            holder.userAgent = userAgentString ?: StreamDataSourceFactory.DEFAULT_MOBILE_UA
+            holder.userAgent = userAgentString ?: StreamDataSourceFactory.resolveDefaultUserAgent(this@WebPlayerActivity)
         }
         WebXrCompatBridge.installDocumentStartScript(wv, defaultStereoSplit = true, skipDedicatedHosts = false)
 

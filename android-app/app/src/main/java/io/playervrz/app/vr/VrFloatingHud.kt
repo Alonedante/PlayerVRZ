@@ -37,6 +37,7 @@ object VrFloatingHud {
         INVERT_PITCH("Câmera vertical"),
         RECENTER("Centralizar visão"),
         PIN_MENU("Fixar / Auto-ocultar"),
+        OPEN_WEB_VR("Abrir no Player Web VR"),
         EXIT("Sair do VR")
     }
 
@@ -116,10 +117,20 @@ object VrFloatingHud {
         row3Buttons = r3
     }
 
-    fun hitTest(u: Float, v: Float): HitResult? {
+    private val errorPillHitRect = RectF(110f, 0f, TEX_W - 110f, 40f)
+
+    fun hitTest(u: Float, v: Float, errorPillActive: Boolean = false): HitResult? {
         if (u !in 0f..1f || v !in 0f..1f) return null
         val px = u * TEX_W
         val py = v * TEX_H
+
+        if (errorPillActive && errorPillHitRect.contains(px, py)) {
+            return HitResult(
+                action = Action.OPEN_WEB_VR,
+                tooltip = Action.OPEN_WEB_VR.tooltip,
+                key = Action.OPEN_WEB_VR.name
+            )
+        }
 
         if (exitBtn.rect.contains(px, py)) {
             return HitResult(action = exitBtn.action, tooltip = exitBtn.action.tooltip, key = exitBtn.action.name)
@@ -168,14 +179,17 @@ object VrFloatingHud {
             val tw = text.measureText(pillText)
             val pw = (tw + 38f).coerceIn(130f, TEX_W - 60f)
             val pill = RectF((TEX_W - pw) * 0.5f, 4f, (TEX_W + pw) * 0.5f, 36f)
+            val isErr = state.errorMessage != null
+            val errHovered = isErr && state.hoveredKey == Action.OPEN_WEB_VR.name
             fill.color = when {
-                state.errorMessage != null -> Color.argb(238, 153, 27, 27)
+                errHovered -> Color.argb(248, 37, 99, 235)
+                isErr -> Color.argb(238, 153, 27, 27)
                 state.buffering -> Color.argb(230, 12, 14, 20)
                 else -> Color.argb(236, 18, 22, 32)
             }
             canvas.drawRoundRect(pill, 16f, 16f, fill)
-            stroke.color = Color.argb(95, 148, 163, 184)
-            stroke.strokeWidth = 1.6f
+            stroke.color = if (errHovered) Color.argb(220, 191, 219, 254) else Color.argb(95, 148, 163, 184)
+            stroke.strokeWidth = if (errHovered) 2.4f else 1.6f
             canvas.drawRoundRect(pill, 16f, 16f, stroke)
             text.color = Color.WHITE
             canvas.drawText(pillText, TEX_W * 0.5f, pill.centerY() + 6f, text)

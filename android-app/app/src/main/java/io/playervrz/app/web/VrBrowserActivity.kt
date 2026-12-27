@@ -585,7 +585,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                                         IconButton(onClick = {
                                             desktopModeState.value = !desktopModeState.value
                                             wv.settings.userAgentString = if (desktopModeState.value) DESKTOP_UA else null
-                                            currentUserAgent = wv.settings.userAgentString ?: StreamDataSourceFactory.DEFAULT_MOBILE_UA
+                                            currentUserAgent = wv.settings.userAgentString ?: StreamDataSourceFactory.resolveDefaultUserAgent(this@VrBrowserActivity)
                                             wv.reload()
                                         }, modifier = Modifier.size(34.dp)) {
                                             Icon(Icons.Rounded.DesktopWindows, contentDescription = "Desktop", tint = if (desktopModeState.value) accent else VrzTextDim, modifier = Modifier.size(18.dp))
@@ -1269,7 +1269,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             VrBrowserHud.DockAction.DESKTOP -> {
                 desktopModeState.value = !desktopModeState.value
                 wv?.settings?.userAgentString = if (desktopModeState.value) DESKTOP_UA else null
-                currentUserAgent = wv?.settings?.userAgentString ?: StreamDataSourceFactory.DEFAULT_MOBILE_UA
+                currentUserAgent = wv?.settings?.userAgentString ?: StreamDataSourceFactory.resolveDefaultUserAgent(this)
                 wv?.reload()
                 showNotice(if (desktopModeState.value) "Modo PC ativado" else "Modo Mobile ativado")
             }
@@ -1688,7 +1688,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             useWideViewPort = true
             loadWithOverviewMode = true
             userAgentString = if (desktopModeState.value) DESKTOP_UA else null
-            currentUserAgent = userAgentString ?: StreamDataSourceFactory.DEFAULT_MOBILE_UA
+            currentUserAgent = userAgentString ?: StreamDataSourceFactory.resolveDefaultUserAgent(this@VrBrowserActivity)
         }
         WebXrCompatBridge.installDocumentStartScript(wv, defaultStereoSplit = !splitStereoState.value)
 
@@ -2082,6 +2082,8 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     private fun parseStreamLabelHint(rawLabel: String): Pair<String, String?> {
         val trimmed = rawLabel.trim()
         return when {
+            trimmed.endsWith(" [HLS_FALLBACK]") -> trimmed.removeSuffix(" [HLS_FALLBACK]").trim() to "HLS"
+            trimmed.endsWith(" [MP4_FALLBACK]") -> trimmed.removeSuffix(" [MP4_FALLBACK]").trim() to "MP4"
             trimmed.endsWith(" [HLS]") -> trimmed.removeSuffix(" [HLS]").trim() to "HLS"
             trimmed.endsWith(" [DASH]") -> trimmed.removeSuffix(" [DASH]").trim() to "DASH"
             trimmed.endsWith(" [MP4]") -> trimmed.removeSuffix(" [MP4]").trim() to "MP4"
@@ -2091,6 +2093,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
 
     private fun launchDetectedVideoInVr(videoUrl: String) {
         val pageUrl = urlState.value
+        runCatching { CookieManager.getInstance().flush() }
         webView?.onPause()
         startActivity(
             VrPlayerActivity.createIntent(

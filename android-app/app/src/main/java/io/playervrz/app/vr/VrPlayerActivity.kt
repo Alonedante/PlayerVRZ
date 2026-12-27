@@ -139,8 +139,10 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
     private var streamHeaders: Map<String, String> = emptyMap()
     private var sourcePageUrl: String? = null
     private var initialForceHls = false
+    private var retriedIncludeOrigin = false
     private var retriedOriginOnlyReferer = false
     private var retriedWithoutReferer = false
+    private var retriedWithoutCookies = false
     private var retriedDefaultMobileUa = false
     private var retriedForceHls = false
     private var didAutoDetectVrFormat = false
@@ -407,8 +409,10 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                                         Text(errMsg, color = VrzTextDim, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Button(onClick = {
+                                                retriedIncludeOrigin = false
                                                 retriedOriginOnlyReferer = false
                                                 retriedWithoutReferer = false
+                                                retriedWithoutCookies = false
                                                 retriedDefaultMobileUa = false
                                                 retriedForceHls = initialForceHls
                                                 playerErrorState.value = null
@@ -727,12 +731,27 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
 
                 override fun onPlayerError(error: PlaybackException) {
                     val isHttp = mediaUri.startsWith("http://") || mediaUri.startsWith("https://")
+                    if (isHttp && !retriedIncludeOrigin) {
+                        retriedIncludeOrigin = true
+                        isBufferingState.value = true
+                        reloadMedia(
+                            stripOriginReferer = false,
+                            originOnlyReferer = false,
+                            includeOrigin = true,
+                            stripCookies = false,
+                            useDefaultUa = false,
+                            forceHls = initialForceHls
+                        )
+                        return
+                    }
                     if (isHttp && !retriedOriginOnlyReferer) {
                         retriedOriginOnlyReferer = true
                         isBufferingState.value = true
                         reloadMedia(
                             stripOriginReferer = false,
                             originOnlyReferer = true,
+                            includeOrigin = false,
+                            stripCookies = false,
                             useDefaultUa = false,
                             forceHls = initialForceHls
                         )
@@ -744,18 +763,36 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                         reloadMedia(
                             stripOriginReferer = true,
                             originOnlyReferer = false,
+                            includeOrigin = false,
+                            stripCookies = false,
                             useDefaultUa = false,
                             forceHls = initialForceHls
                         )
                         return
                     }
-                    val customUa = !streamUserAgent.isNullOrBlank() && streamUserAgent != StreamDataSourceFactory.DEFAULT_MOBILE_UA
+                    if (isHttp && !retriedWithoutCookies) {
+                        retriedWithoutCookies = true
+                        isBufferingState.value = true
+                        reloadMedia(
+                            stripOriginReferer = true,
+                            originOnlyReferer = false,
+                            includeOrigin = false,
+                            stripCookies = true,
+                            useDefaultUa = false,
+                            forceHls = initialForceHls
+                        )
+                        return
+                    }
+                    val deviceUa = StreamDataSourceFactory.resolveDefaultUserAgent(this@VrPlayerActivity)
+                    val customUa = !streamUserAgent.isNullOrBlank() && streamUserAgent != deviceUa
                     if (isHttp && customUa && !retriedDefaultMobileUa) {
                         retriedDefaultMobileUa = true
                         isBufferingState.value = true
                         reloadMedia(
                             stripOriginReferer = true,
                             originOnlyReferer = false,
+                            includeOrigin = false,
+                            stripCookies = false,
                             useDefaultUa = true,
                             forceHls = initialForceHls
                         )
@@ -770,23 +807,29 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                         reloadMedia(
                             stripOriginReferer = false,
                             originOnlyReferer = false,
+                            includeOrigin = false,
+                            stripCookies = false,
                             useDefaultUa = false,
                             forceHls = true
                         )
                         return
                     }
                     isBufferingState.value = false
+                    val hasWebFallback = sourcePageUrl?.startsWith("http") == true || isHttp
                     playerErrorState.value = when (error.errorCode) {
                         PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
-                            "O site bloqueou o acesso direto (${error.cause?.message ?: "HTTP 403"}). Toque em Player Web VR para assistir direto no player do site."
+                            if (hasWebFallback) "Bloqueado (403) · Olhe/toque aqui: Web VR"
+                            else "O site bloqueou o acesso direto (${error.cause?.message ?: "HTTP 403"})."
                         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
-                            "Servidor de vídeo sem resposta. Tente novamente ou abra no Player Web VR."
+                            if (hasWebFallback) "Sem resposta · Olhe/toque aqui: Web VR"
+                            else "Servidor de vídeo sem resposta."
                         PlaybackException.ERROR_CODE_DECODING_FAILED,
                         PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ->
-                            "Este site usa player protegido/incorporado. Toque em Player Web VR para assistir ao vivo."
+                            if (hasWebFallback) "Player protegido · Olhe/toque aqui: Web VR"
+                            else "Formato não suportado diretamente."
                         else ->
-                            error.cause?.localizedMessage ?: error.localizedMessage ?: "Erro ao carregar vídeo de terceiro."
+                            error.cause?.localizedMessage ?: error.localizedMessage ?: "Erro ao carregar vídeo."
                     }
                 }
             })
@@ -800,6 +843,8 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
     private fun reloadMedia(
         stripOriginReferer: Boolean,
         originOnlyReferer: Boolean = false,
+        includeOrigin: Boolean = false,
+        stripCookies: Boolean = false,
         useDefaultUa: Boolean = false,
         forceHls: Boolean = false
     ) {
@@ -814,6 +859,8 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
             extraHeaders = streamHeaders,
             stripOriginReferer = stripOriginReferer,
             originOnlyReferer = originOnlyReferer,
+            includeOrigin = includeOrigin,
+            stripCookies = stripCookies,
             useDefaultUa = useDefaultUa,
             forceHls = forceHls
         )
@@ -951,7 +998,9 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
             curvatureDeg = HUD_CURVE_DEG,
             centerY = HUD_CENTER_Y
         )
-        val hit = hitUv?.let { VrFloatingHud.hitTest(it.first, it.second) }
+        val canOpenWebVr = playerErrorState.value != null &&
+            (sourcePageUrl?.startsWith("http") == true || mediaUri.startsWith("http"))
+        val hit = hitUv?.let { VrFloatingHud.hitTest(it.first, it.second, errorPillActive = canOpenWebVr) }
         val wantVisible = hudPinnedState.value ||
             !isPlayingState.value ||
             isBufferingState.value ||
@@ -1097,6 +1146,12 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
             }
             VrFloatingHud.Action.RECENTER -> renderer?.recenter()
             VrFloatingHud.Action.PIN_MENU -> hudPinnedState.value = !hudPinnedState.value
+            VrFloatingHud.Action.OPEN_WEB_VR -> {
+                val fallbackUrl = sourcePageUrl?.takeIf { it.startsWith("http") } ?: mediaUri
+                startActivity(VrBrowserActivity.createIntent(this, fallbackUrl))
+                finish()
+                return
+            }
             VrFloatingHud.Action.EXIT -> saveAndFinish()
             null -> Unit
         }
