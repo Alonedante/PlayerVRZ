@@ -51,11 +51,11 @@ data class SiteVrLensConfig(
     }
 
     /**
-     * Minimum contour curvature so even mild K1/K2 headset presets still frame
-     * each eye with a smooth rounded barrel silhouette instead of hard square edges.
+     * Minimum contour curvature matching VrShaderRenderer's K1=0.34 / K2=0.55 silhouette
+     * so every preset and device frames each eye with the exact rounded barrel shape.
      */
-    val maskK1: Float get() = if (distortionEnabled) max(k1, 0.24f) else 0.22f
-    val maskK2: Float get() = if (distortionEnabled) max(k2, 0.16f) else 0.12f
+    val maskK1: Float get() = if (distortionEnabled) max(k1, 0.34f) else 0.34f
+    val maskK2: Float get() = if (distortionEnabled) max(k2, 0.55f) else 0.55f
     val maskK3: Float get() = if (distortionEnabled) k3 else 0f
 
     /** Per-eye bridge ratio (total black divider width = bridgeRatio * viewW). */
@@ -198,9 +198,9 @@ data class SiteVrLensConfig(
     }
 
     companion object {
-        const val DEFAULT_BRIDGE_PERCENT = 4.5f
+        const val DEFAULT_BRIDGE_PERCENT = 0.6f
         private const val PREFS_NAME = "playervrz_site_vr_lens"
-        private const val KEY_BRIDGE_PCT = "center_bridge_pct"
+        private const val KEY_BRIDGE_PCT = "center_bridge_pct_v2"
         private const val KEY_SBS_MODE = "sbs_mode"
 
         fun loadBridgePercent(context: Context): Float =

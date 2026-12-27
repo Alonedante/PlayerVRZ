@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -181,6 +182,13 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
     private var gazeStableSinceMs = 0L
     private var gazeClickedThisHold = false
     private var lastHudSignature = ""
+    private var hudRevealUntilMs = 0L
+
+    // One-time reference prompts ("Sem headset?" & "Explore com gestos imersivos")
+    private val showHeadsetPromptState = mutableStateOf(false)
+    private val showGesturesTipState = mutableStateOf(false)
+    private val dontShowHeadsetAgainState = mutableStateOf(false)
+    private val dontShowGesturesAgainState = mutableStateOf(false)
 
     // Fixed upper-view 3D "Centralizar" button (always reachable, even if turned backwards!)
     private val topBarBitmapA: Bitmap = Bitmap.createBitmap(VrTopRecenterButton.TEX_W, VrTopRecenterButton.TEX_H, Bitmap.Config.ARGB_8888)
@@ -296,7 +304,17 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
             stereoTypeState.value = StereoType.entries.firstOrNull { it.key == extraStereo }
                 ?: (if (useRemembered) remembered?.stereoType else null) ?: detected?.second ?: StereoType.MONO
             eyeSwapState.value = (if (useRemembered) remembered?.eyeSwap else null) ?: s.eyeSwap
+            if (isVrPlatform) {
+                bgPresetState.value = BackgroundPreset.BLACK
+            }
             if (detected != null) didAutoDetectVrFormat = true
+
+            val onboardingPrefs = getSharedPreferences("playervrz_vr_onboarding", Context.MODE_PRIVATE)
+            val skipHeadsetPrompt = onboardingPrefs.getBoolean("skip_headset_prompt", false)
+            if (splitStereoState.value && !skipHeadsetPrompt) {
+                showHeadsetPromptState.value = true
+            }
+            hudRevealUntilMs = SystemClock.uptimeMillis() + 4000L
 
             syncRendererConfig()
             initPlayer(s)
@@ -363,6 +381,108 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                     // Pure OLED VR Goggles mode (split == true):
                     // 100% of video, floating dock, gaze reticle, buffering & errors live INSIDE the 3D OpenGL lens pass!
                     // ZERO flat 2D Compose overlays or center divider line -> ZERO double vision!
+
+                    if (showHeadsetPromptState.value) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.88f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = VrzSurface,
+                                border = BorderStroke(1.dp, VrzOutline),
+                                modifier = Modifier.padding(24.dp)
+                            ) {
+                                Column(
+                                    Modifier.padding(20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Text("Sem headset?", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "Escolha tela única em 2D para assistir direto ou continuar em modo VR com as duas lentes.",
+                                        color = VrzTextDim,
+                                        fontSize = 12.sp
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        OutlinedButton(onClick = {
+                                            if (dontShowHeadsetAgainState.value) {
+                                                getSharedPreferences("playervrz_vr_onboarding", Context.MODE_PRIVATE)
+                                                    .edit().putBoolean("skip_headset_prompt", true).apply()
+                                            }
+                                            showHeadsetPromptState.value = false
+                                            splitStereoState.value = false
+                                            syncRendererConfig()
+                                            val skipTip = getSharedPreferences("playervrz_vr_onboarding", Context.MODE_PRIVATE)
+                                                .getBoolean("skip_gestures_tip", false)
+                                            if (!skipTip) showGesturesTipState.value = true
+                                        }) { Text("Assistir em 2D") }
+                                        Button(onClick = {
+                                            if (dontShowHeadsetAgainState.value) {
+                                                getSharedPreferences("playervrz_vr_onboarding", Context.MODE_PRIVATE)
+                                                    .edit().putBoolean("skip_headset_prompt", true).apply()
+                                            }
+                                            showHeadsetPromptState.value = false
+                                            splitStereoState.value = true
+                                            hudRevealUntilMs = SystemClock.uptimeMillis() + 4500L
+                                            syncRendererConfig()
+                                            step3dFloatingHud(forceRedraw = true)
+                                        }) { Text("Continuar em VR") }
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Checkbox(
+                                            checked = dontShowHeadsetAgainState.value,
+                                            onCheckedChange = { dontShowHeadsetAgainState.value = it }
+                                        )
+                                        Text("Não perguntar novamente", color = VrzTextDim, fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (showGesturesTipState.value) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.86f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = VrzSurface,
+                                border = BorderStroke(1.dp, VrzOutline),
+                                modifier = Modifier.padding(24.dp)
+                            ) {
+                                Column(
+                                    Modifier.padding(20.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text("Explore com gestos imersivos", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                    Text("Arraste para olhar ao redor · Toque para mostrar controles · Toque duplo para play/pause · Segure para menu.", color = VrzTextDim, fontSize = 12.sp)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Checkbox(
+                                            checked = dontShowGesturesAgainState.value,
+                                            onCheckedChange = { dontShowGesturesAgainState.value = it }
+                                        )
+                                        Text("Não mostrar novamente", color = VrzTextDim, fontSize = 11.sp)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            if (dontShowGesturesAgainState.value) {
+                                                getSharedPreferences("playervrz_vr_onboarding", Context.MODE_PRIVATE)
+                                                    .edit().putBoolean("skip_gestures_tip", true).apply()
+                                            }
+                                            showGesturesTipState.value = false
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { Text("Entendi") }
+                                }
+                            }
+                        }
+                    }
 
                     if (!split) {
                         // Buffering spinner (Magic Window 3D mode only)
@@ -476,8 +596,13 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                         FilterChip(
                                             selected = false,
-                                            onClick = { splitStereoState.value = true; syncRendererConfig() },
-                                            label = { Text("Lentes SBS", fontSize = 11.sp) },
+                                            onClick = {
+                                                splitStereoState.value = true
+                                                hudRevealUntilMs = SystemClock.uptimeMillis() + 4500L
+                                                syncRendererConfig()
+                                                step3dFloatingHud(forceRedraw = true)
+                                            },
+                                            label = { Text("Óculos VR", fontSize = 11.sp) },
                                             colors = FilterChipDefaults.filterChipColors(
                                                 containerColor = accent,
                                                 labelColor = MaterialTheme.colorScheme.onPrimary
@@ -899,6 +1024,7 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
             !isPlayingState.value ||
             isBufferingState.value ||
             playerErrorState.value != null ||
+            now < hudRevealUntilMs ||
             lookVec[1] < -0.14f ||
             hit != null
 
@@ -1145,9 +1271,16 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
+    }
+
     override fun onResume() {
         super.onResume()
+        hideSystemBars()
         running = true
+        hudRevealUntilMs = SystemClock.uptimeMillis() + 3500L
         renderer?.resetInitialPose()
         renderTopBarIfNeeded(force = true, hovered = false, progress = 0f, now = SystemClock.uptimeMillis())
         glSurfaceView?.onResume()
