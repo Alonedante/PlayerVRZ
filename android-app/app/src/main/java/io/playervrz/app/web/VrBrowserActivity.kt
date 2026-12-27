@@ -73,7 +73,9 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -102,6 +104,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import io.playervrz.app.PlayerVrzApp
 import io.playervrz.app.data.BrowserStore
+import io.playervrz.app.data.HeadsetProfile
 import io.playervrz.app.data.PendingNavigation
 import io.playervrz.app.data.PlayerVrzSettings
 import io.playervrz.app.player.StreamDataSourceFactory
@@ -113,6 +116,10 @@ import io.playervrz.app.ui.theme.VrzSurface
 import io.playervrz.app.ui.theme.VrzSurface2
 import io.playervrz.app.ui.theme.VrzText
 import io.playervrz.app.ui.theme.VrzTextDim
+import io.playervrz.app.vr.SiteVrLensCalibrationPanel
+import io.playervrz.app.vr.SiteVrLensConfig
+import io.playervrz.app.vr.SiteVrLensMaskView
+import io.playervrz.app.vr.SiteVrLensRenderer
 import io.playervrz.app.vr.VrBrowserHud
 import io.playervrz.app.vr.VrFloatingKeyboard
 import io.playervrz.app.vr.VrPlayerActivity
@@ -153,6 +160,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     private var virtualDisplay: VirtualDisplay? = null
     private var webSurface: Surface? = null
     private var webPresentation: WebVrPresentation? = null
+    private var mainVrSurfaceTexture: SurfaceTexture? = null
     private var fallbackContainer: FrameLayout? = null
     @Volatile private var useOesVirtualDisplay = false
 
@@ -252,10 +260,28 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     @Volatile private var passthroughYawOffset = 0f
     @Volatile private var passthroughPitchOffset = 0f
     private val siteVrPassthroughState = mutableStateOf(false)
+    private val siteVrLensEnabledState = mutableStateOf(false)
+    private val siteVrLensBridgePct = mutableStateOf(SiteVrLensConfig.DEFAULT_BRIDGE_PERCENT)
+    private val siteVrLensSbsMode = mutableStateOf(true)
+    private val showSiteLensCalibration = mutableStateOf(false)
     private var enteredPassthroughFromXr = false
     private var passthroughContainer: FrameLayout? = null
+    private var siteLensGlView: GLSurfaceView? = null
+    private var siteLensRenderer: SiteVrLensRenderer? = null
+    private var siteLensMaskView: SiteVrLensMaskView? = null
+    private var siteLensSurfaceTexture: SurfaceTexture? = null
+    private var siteLensVirtualDisplay: VirtualDisplay? = null
+    private var siteLensSurface: Surface? = null
+    private var siteLensPresentation: WebVrPresentation? = null
+    private var siteLensW = 1920
+    private var siteLensH = 1080
+    private val useGlSiteLensState = mutableStateOf(false)
+    private var siteLensDownTimeMs = 0L
+    private var lastSiteLensU = 0.5f
+    private var lastSiteLensV = 0.5f
     private var customVideoView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var lensesAutoEnabledByFullscreen = false
 
     // Fixed upper-view 3D "Centralizar" button (always reachable, even if turned backwards!)
     private val topBarBitmapA: Bitmap = Bitmap.createBitmap(VrTopRecenterButton.TEX_W, VrTopRecenterButton.TEX_H, Bitmap.Config.ARGB_8888)
@@ -333,6 +359,8 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
         hideSystemBars()
         browserStore = BrowserStore(this)
         displayManager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        siteVrLensBridgePct.value = SiteVrLensConfig.loadBridgePercent(this)
+        siteVrLensSbsMode.value = SiteVrLensConfig.loadSbsMode(this)
 
         val initialUrl = intent.getStringExtra(EXTRA_URL)?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
@@ -354,12 +382,25 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
 
         val vrRenderer = VrShaderRenderer { surfaceTexture ->
             runOnUiThread {
-                if (!isFinishing && !isDestroyed) {
+                mainVrSurfaceTexture = surfaceTexture
+                if (!isFinishing && !isDestroyed && !siteVrPassthroughState.value) {
                     attachWebViewToVirtualDisplay(surfaceTexture)
                 }
             }
         }
         renderer = vrRenderer
+
+        val lensRenderer = SiteVrLensRenderer { surfaceTexture ->
+            runOnUiThread {
+                siteLensSurfaceTexture = surfaceTexture
+                if (!isFinishing && !isDestroyed && siteVrPassthroughState.value && siteVrLensEnabledState.value) {
+                    attachWebViewToSiteLensDisplay(surfaceTexture)
+                }
+            }
+        }.also {
+            it.config = currentSiteVrLensConfig()
+        }
+        siteLensRenderer = lensRenderer
 
         val app = application as PlayerVrzApp
         lifecycleScope.launch {
@@ -410,6 +451,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
 
                     // Direct fullscreen Site-VR Passthrough container (used by AstalaVR, DeoVR, WebXR & site-owned VR players!)
                     val passthroughActive = siteVrPassthroughState.value
+                    val lensActive = siteVrLensEnabledState.value
                     AndroidView(
                         factory = { ctx ->
                             FrameLayout(ctx).apply {
@@ -424,11 +466,51 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                         modifier = Modifier.fillMaxSize()
                     )
 
+                    // Hardware GPU barrel-distorted optical lens layer for Site-VR Passthrough
+                    val glLensReady = useGlSiteLensState.value
+                    AndroidView(
+                        factory = { ctx ->
+                            GLSurfaceView(ctx).apply {
+                                setEGLContextClientVersion(2)
+                                setEGLConfigChooser(8, 8, 8, 8, 16, 0)
+                                setRenderer(lensRenderer)
+                                renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                                setOnTouchListener { _, ev -> handleSiteLensTouch(ev) }
+                                visibility = View.GONE
+                                siteLensGlView = this
+                            }
+                        },
+                        update = { view ->
+                            view.visibility = when {
+                                passthroughActive && lensActive && glLensReady -> View.VISIBLE
+                                passthroughActive && lensActive -> View.INVISIBLE
+                                else -> View.GONE
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    // Non-interactive OLED black rounded lens contour + center nose-bridge mask fallback
+                    AndroidView(
+                        factory = { ctx ->
+                            SiteVrLensMaskView(ctx).apply {
+                                updateConfig(currentSiteVrLensConfig())
+                                visibility = View.GONE
+                                siteLensMaskView = this
+                            }
+                        },
+                        update = { mask ->
+                            mask.updateConfig(currentSiteVrLensConfig())
+                            mask.visibility = if (passthroughActive && lensActive && !glLensReady) View.VISIBLE else View.GONE
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+
                     if (passthroughActive) {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = Color.Black.copy(alpha = 0.52f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                            color = Color.Black.copy(alpha = 0.56f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
                             modifier = Modifier
                                 .align(Alignment.TopStart)
                                 .padding(10.dp)
@@ -442,6 +524,73 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                                 Icon(Icons.Rounded.Close, contentDescription = "Voltar ao PlayerVRZ", tint = Color.White, modifier = Modifier.size(14.dp))
                                 Text("PlayerVRZ", color = Color.White.copy(alpha = 0.9f), fontSize = 11.sp, fontWeight = FontWeight.Medium)
                             }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (lensActive) accent.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.56f),
+                                border = BorderStroke(1.dp, if (lensActive) accent else Color.White.copy(alpha = 0.24f)),
+                                modifier = Modifier.clickable { setSiteVrLensEnabled(!lensActive) }
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Visibility, contentDescription = "Lentes VR", tint = Color.White, modifier = Modifier.size(14.dp))
+                                    Text(if (lensActive) "Lentes ON" else "Lentes VR", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+
+                            if (lensActive) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (showSiteLensCalibration.value) accent.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.56f),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                                    modifier = Modifier.clickable { showSiteLensCalibration.value = !showSiteLensCalibration.value }
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Tune, contentDescription = "Ajustar lentes", tint = Color.White, modifier = Modifier.size(14.dp))
+                                        Text("Ajustar", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (showSiteLensCalibration.value) {
+                            SiteVrLensCalibrationPanel(
+                                settings = settingsState.value,
+                                bridgePercent = siteVrLensBridgePct.value,
+                                sbsMode = siteVrLensSbsMode.value,
+                                showSbsToggle = true,
+                                onSelectPreset = { preset -> applyHeadsetPresetLive(preset) },
+                                onUpdateSettings = { updated -> updateSiteLensSettingsLive(updated) },
+                                onBridgeChange = { pct ->
+                                    siteVrLensBridgePct.value = pct
+                                    SiteVrLensConfig.saveBridgePercent(this@VrBrowserActivity, pct)
+                                    syncSiteVrLensConfig()
+                                },
+                                onSbsModeChange = { sbs ->
+                                    siteVrLensSbsMode.value = sbs
+                                    SiteVrLensConfig.saveSbsMode(this@VrBrowserActivity, sbs)
+                                    syncSiteVrLensConfig()
+                                    WebXrCompatBridge.pushStereoSplit(webView, sbs)
+                                },
+                                onReset = { resetSiteLensDefaults() },
+                                onClose = { showSiteLensCalibration.value = false },
+                                modifier = Modifier.align(Alignment.Center)
+                            )
                         }
                     }
 
@@ -930,30 +1079,247 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
         syncRenderer()
     }
 
-    private fun enterSiteVrPassthrough(notice: String? = null, fromXrSession: Boolean = false) {
+    private fun currentSiteVrLensConfig(): SiteVrLensConfig = SiteVrLensConfig.fromSettings(
+        settings = settingsState.value,
+        physicalXdpi = resources.displayMetrics.xdpi,
+        centerBridgePercent = siteVrLensBridgePct.value,
+        sbsMode = siteVrLensSbsMode.value
+    )
+
+    private fun syncSiteVrLensConfig() {
+        val cfg = currentSiteVrLensConfig()
+        siteLensRenderer?.config = cfg
+        siteLensMaskView?.updateConfig(cfg)
+    }
+
+    private fun updateSiteLensSettingsLive(updated: PlayerVrzSettings) {
+        settingsState.value = updated
+        syncSiteVrLensConfig()
+        val app = application as PlayerVrzApp
+        lifecycleScope.launch { app.store.saveLensSettings(updated) }
+    }
+
+    private fun applyHeadsetPresetLive(profile: HeadsetProfile) {
+        val next = settingsState.value.copy(
+            headsetProfileId = profile.id,
+            lensSpacingMm = profile.lensSpacingMm,
+            lensScreenDistanceMm = profile.screenDistanceMm,
+            lensVerticalDistanceMm = profile.verticalDistanceMm,
+            lensVerticalAlign = profile.verticalAlign,
+            lensFovDeg = profile.fovDeg,
+            lensK1Milli = profile.k1Milli,
+            lensK2Milli = profile.k2Milli,
+            lensK3Milli = profile.k3Milli
+        )
+        settingsState.value = next
+        syncSiteVrLensConfig()
+        val app = application as PlayerVrzApp
+        lifecycleScope.launch { app.store.applyHeadsetPreset(profile) }
+    }
+
+    private fun resetSiteLensDefaults() {
+        siteVrLensBridgePct.value = SiteVrLensConfig.DEFAULT_BRIDGE_PERCENT
+        siteVrLensSbsMode.value = true
+        SiteVrLensConfig.saveBridgePercent(this, SiteVrLensConfig.DEFAULT_BRIDGE_PERCENT)
+        SiteVrLensConfig.saveSbsMode(this, true)
+        val next = settingsState.value.copy(
+            lensDistortionEnabled = true,
+            lensSpacingMm = 64,
+            eyeScalePercent = 100,
+            eyeWindowPercent = 100,
+            eyeShiftPercent = 0,
+            lensK1Milli = 340,
+            lensK2Milli = 550,
+            lensK3Milli = 0,
+            lensSoftEdge = false
+        )
+        updateSiteLensSettingsLive(next)
+    }
+
+    private fun enterSiteVrPassthrough(notice: String? = null, fromXrSession: Boolean = false, enableLenses: Boolean = fromXrSession) {
         val wv = webView ?: return
         val host = passthroughContainer ?: return
-        if (siteVrPassthroughState.value) return
+        hideSystemBars()
+        if (siteVrPassthroughState.value) {
+            if (enableLenses && !siteVrLensEnabledState.value) {
+                setSiteVrLensEnabled(true)
+            }
+            return
+        }
         passthroughYawOffset = lastXrYawDeg
         passthroughPitchOffset = lastXrPitchDeg
         enteredPassthroughFromXr = fromXrSession
         siteVrPassthroughState.value = true
-        (wv.parent as? FrameLayout)?.removeView(wv)
-        wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-        host.visibility = View.VISIBLE
-        host.addView(
-            wv,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-        )
-        wv.requestFocus()
         glSurfaceView?.onPause()
-        WebXrCompatBridge.pushStereoSplit(wv, true)
+        releaseVirtualDisplay()
+        host.visibility = View.VISIBLE
+        if (enableLenses) {
+            setSiteVrLensEnabled(true)
+        } else {
+            siteVrLensEnabledState.value = false
+            useGlSiteLensState.value = false
+            (wv.parent as? FrameLayout)?.removeView(wv)
+            wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            host.addView(
+                wv,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+            wv.requestFocus()
+            WebXrCompatBridge.pushStereoSplit(wv, true)
+        }
         if (!notice.isNullOrBlank()) {
             Toast.makeText(this, notice, Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun setSiteVrLensEnabled(enabled: Boolean) {
+        val wv = webView ?: return
+        val host = passthroughContainer ?: return
+        siteVrLensEnabledState.value = enabled
+        hideSystemBars()
+        syncSiteVrLensConfig()
+
+        if (!siteVrPassthroughState.value) return
+
+        if (enabled) {
+            WebXrCompatBridge.pushStereoSplit(wv, siteVrLensSbsMode.value)
+            val dm = resources.displayMetrics
+            val rawW = maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1280)
+            val rawH = minOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(720)
+            siteLensW = rawW.coerceAtMost(1920)
+            siteLensH = ((siteLensW.toFloat() * rawH.toFloat()) / rawW.toFloat()).toInt().coerceIn(540, 1200)
+
+            val st = siteLensSurfaceTexture
+            if (st != null) {
+                attachWebViewToSiteLensDisplay(st)
+            } else {
+                // Mount fallback WebView + optical OLED mask immediately until GL SurfaceTexture is ready
+                useGlSiteLensState.value = false
+                (wv.parent as? FrameLayout)?.removeView(wv)
+                wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                host.addView(
+                    wv,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                )
+                siteLensMaskView?.updateConfig(currentSiteVrLensConfig())
+                siteLensMaskView?.visibility = View.VISIBLE
+            }
+            siteLensGlView?.visibility = if (useGlSiteLensState.value) View.VISIBLE else View.INVISIBLE
+            siteLensGlView?.onResume()
+        } else {
+            showSiteLensCalibration.value = false
+            useGlSiteLensState.value = false
+            siteLensGlView?.onPause()
+            siteLensGlView?.visibility = View.GONE
+            siteLensMaskView?.visibility = View.GONE
+            releaseSiteLensDisplay()
+            (wv.parent as? FrameLayout)?.removeView(wv)
+            wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            host.addView(
+                wv,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+            wv.requestFocus()
+        }
+    }
+
+    private fun attachWebViewToSiteLensDisplay(surfaceTexture: SurfaceTexture) {
+        val wv = webView ?: return
+        val host = passthroughContainer ?: return
+        releaseSiteLensDisplay()
+        val ok = runCatching {
+            surfaceTexture.setDefaultBufferSize(siteLensW, siteLensH)
+            val surf = Surface(surfaceTexture)
+            val vd = displayManager?.createVirtualDisplay(
+                "PlayerVRZ-SiteLens",
+                siteLensW,
+                siteLensH,
+                240,
+                surf,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+            ) ?: error("VirtualDisplay unavailable")
+            siteLensSurface = surf
+            siteLensVirtualDisplay = vd
+            val pres = WebVrPresentation(this, vd.display, wv, siteLensW, siteLensH)
+            pres.show()
+            siteLensPresentation = pres
+        }.isSuccess
+
+        if (ok) {
+            useGlSiteLensState.value = true
+            siteLensMaskView?.visibility = View.GONE
+            siteLensGlView?.visibility = View.VISIBLE
+            syncSiteVrLensConfig()
+        } else {
+            useGlSiteLensState.value = false
+            (wv.parent as? FrameLayout)?.removeView(wv)
+            wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            host.addView(
+                wv,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+            siteLensGlView?.visibility = View.GONE
+            siteLensMaskView?.updateConfig(currentSiteVrLensConfig())
+            siteLensMaskView?.visibility = View.VISIBLE
+        }
+    }
+
+    private fun releaseSiteLensDisplay() {
+        runCatching { siteLensPresentation?.dismiss() }
+        siteLensPresentation = null
+        runCatching { siteLensVirtualDisplay?.release() }
+        siteLensVirtualDisplay = null
+        runCatching { siteLensSurface?.release() }
+        siteLensSurface = null
+    }
+
+    private fun handleSiteLensTouch(ev: MotionEvent): Boolean {
+        val wv = webView ?: return false
+        val glv = siteLensGlView ?: return false
+        val viewW = glv.width
+        val viewH = glv.height
+        val mapped = currentSiteVrLensConfig().mapScreenTapToWebUv(ev.x, ev.y, viewW, viewH)
+
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (mapped == null) return false
+                siteLensDownTimeMs = ev.eventTime
+                lastSiteLensU = mapped.first
+                lastSiteLensV = mapped.second
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (mapped != null) {
+                    lastSiteLensU = mapped.first
+                    lastSiteLensV = mapped.second
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (mapped != null) {
+                    lastSiteLensU = mapped.first
+                    lastSiteLensV = mapped.second
+                }
+            }
+        }
+        val px = (lastSiteLensU * siteLensW).coerceIn(0f, (siteLensW - 1).toFloat())
+        val py = (lastSiteLensV * siteLensH).coerceIn(0f, (siteLensH - 1).toFloat())
+        val forward = MotionEvent.obtain(siteLensDownTimeMs, ev.eventTime, ev.actionMasked, px, py, 0).apply {
+            source = InputDevice.SOURCE_TOUCHSCREEN
+        }
+        wv.dispatchTouchEvent(forward)
+        forward.recycle()
+        return true
     }
 
     private fun exitSiteVrPassthrough(endSiteXr: Boolean = true) {
@@ -963,13 +1329,24 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             WebXrCompatBridge.exitSiteVr(wv)
         }
         hideCustomView()
+        showSiteLensCalibration.value = false
+        siteVrLensEnabledState.value = false
+        useGlSiteLensState.value = false
+        siteLensGlView?.onPause()
+        siteLensGlView?.visibility = View.GONE
+        siteLensMaskView?.visibility = View.GONE
+        releaseSiteLensDisplay()
         siteVrPassthroughState.value = false
         enteredPassthroughFromXr = false
         passthroughContainer?.visibility = View.GONE
         if (wv != null) {
             (wv.parent as? FrameLayout)?.removeView(wv)
-            val restoreParent = webPresentation?.rootContainer ?: fallbackContainer
-            restoreParent?.addView(wv, FrameLayout.LayoutParams(WEB_W, WEB_H))
+            val mainSt = mainVrSurfaceTexture
+            if (mainSt != null) {
+                attachWebViewToVirtualDisplay(mainSt)
+            } else {
+                fallbackContainer?.addView(wv, FrameLayout.LayoutParams(WEB_W, WEB_H))
+            }
             WebXrCompatBridge.pushStereoSplit(wv, !splitStereoState.value)
         }
         glSurfaceView?.onResume()
@@ -980,8 +1357,8 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
 
     private fun activateSiteVrMode() {
         val wv = webView ?: return
-        // Give the site's own VR player direct full-screen hardware-accelerated priority!
-        enterSiteVrPassthrough("VR nativo do site ativo", fromXrSession = false)
+        // Give the site's own VR player direct full-screen priority with PlayerVRZ optical lenses!
+        enterSiteVrPassthrough("VR nativo do site ativo", fromXrSession = false, enableLenses = true)
         wv.postDelayed({
             wv.evaluateJavascript("(function(){ return window.__vrzActivateSiteVr ? window.__vrzActivateSiteVr() : 'NONE'; })()") { res ->
                 if (res == null || res.contains("NONE")) {
@@ -1508,10 +1885,13 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                 siteXrSessionActive = active
                 runOnUiThread {
                     if (active) {
-                        enterSiteVrPassthrough("Modo WebXR do site ativo", fromXrSession = true)
+                        enterSiteVrPassthrough("Modo WebXR com lentes ativo", fromXrSession = true, enableLenses = true)
                     } else if (enteredPassthroughFromXr) {
                         exitSiteVrPassthrough(endSiteXr = false)
                     } else {
+                        if (siteVrLensEnabledState.value) {
+                            setSiteVrLensEnabled(false)
+                        }
                         showNotice("Modo WebXR do site encerrado")
                         renderActiveHud(force = true)
                     }
@@ -1702,9 +2082,23 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                 if (customVideoView != null) {
                     hideCustomView()
                 }
+                hideSystemBars()
                 customVideoView = view
                 customViewCallback = callback
-                val targetParent = if (siteVrPassthroughState.value) passthroughContainer else (webPresentation?.rootContainer ?: fallbackContainer)
+                val autoMaskForVrSite = siteVrPassthroughState.value &&
+                    !siteVrLensEnabledState.value &&
+                    (AdBlockEngine.isDedicatedVrSite(urlState.value) || siteXrConsumerActive || siteXrSessionActive)
+                if (autoMaskForVrSite) {
+                    lensesAutoEnabledByFullscreen = true
+                    useGlSiteLensState.value = false
+                    siteVrLensEnabledState.value = true
+                    syncSiteVrLensConfig()
+                }
+                val targetParent = when {
+                    siteVrPassthroughState.value && siteVrLensEnabledState.value && useGlSiteLensState.value -> siteLensPresentation?.rootContainer ?: passthroughContainer
+                    siteVrPassthroughState.value -> passthroughContainer
+                    else -> webPresentation?.rootContainer ?: fallbackContainer
+                }
                 targetParent?.addView(
                     view,
                     FrameLayout.LayoutParams(
@@ -1738,6 +2132,12 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
         customVideoView = null
         customViewCallback?.onCustomViewHidden()
         customViewCallback = null
+        if (lensesAutoEnabledByFullscreen && !siteXrSessionActive) {
+            lensesAutoEnabledByFullscreen = false
+            siteVrLensEnabledState.value = false
+            showSiteLensCalibration.value = false
+            siteLensMaskView?.visibility = View.GONE
+        }
     }
 
     private fun navigate(raw: String) {
@@ -1872,8 +2272,14 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
         )
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
+    }
+
     override fun onResume() {
         super.onResume()
+        hideSystemBars()
         running = true
         if (!siteVrPassthroughState.value) {
             renderer?.resetInitialPose()
@@ -1881,6 +2287,8 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             syncRenderer()
             renderActiveHud(force = true)
             glSurfaceView?.onResume()
+        } else if (siteVrLensEnabledState.value && useGlSiteLensState.value) {
+            siteLensGlView?.onResume()
         }
         webView?.onResume()
         rotationSensor?.let { sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
@@ -1892,6 +2300,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
         mainHandler.removeCallbacks(drawFrameLoop)
         rotationSensor?.let { sensorManager?.unregisterListener(this, it) }
         glSurfaceView?.onPause()
+        siteLensGlView?.onPause()
         webView?.onPause()
         super.onPause()
     }
@@ -1899,6 +2308,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     override fun onDestroy() {
         running = false
         mainHandler.removeCallbacks(drawFrameLoop)
+        releaseSiteLensDisplay()
         releaseVirtualDisplay()
         webView?.destroy()
         webView = null
