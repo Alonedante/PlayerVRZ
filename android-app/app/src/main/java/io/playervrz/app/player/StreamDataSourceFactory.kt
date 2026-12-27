@@ -9,15 +9,19 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.extractor.DefaultExtractorsFactory
 import java.util.Locale
 
 /**
  * Shared HTTP/local DataSource builder for both VrPlayerActivity and RegularPlayerActivity.
- * Ensures third-party video CDNs (Blogger/googlevideo, AnimeFire, HLS/DASH hosts, etc.)
- * receive matching User-Agent, Referer, Origin, Cookie headers, and cross-protocol redirects
- * instead of failing silently with HTTP 403 Forbidden.
+ * - Sends real browser User-Agent, Referer, Origin, and merged WebView cookies.
+ * - Enables cross-protocol redirects and constant-bitrate seeking.
+ * - Lets ExoPlayer auto-sniff MP4/WebM/MKV/TS instead of forcing a wrong MIME type
+ *   (which previously triggered PARSING_CONTAINER_UNSUPPORTED on AnimeFire / Blogger streams).
+ * - Supports an explicit HLS retry mode for extension-less .m3u8 playlists.
  */
 object StreamDataSourceFactory {
 
@@ -35,7 +39,8 @@ object StreamDataSourceFactory {
         referer: String? = null,
         userAgent: String? = null,
         extraHeaders: Map<String, String> = emptyMap(),
-        stripOriginReferer: Boolean = false
+        stripOriginReferer: Boolean = false,
+        forceHls: Boolean = false
     ): MediaSource {
         val parsed = Uri.parse(mediaUri)
         val ua = userAgent?.takeIf { it.isNotBlank() }
@@ -65,7 +70,6 @@ object StreamDataSourceFactory {
             }
         }
 
-        // Merge WebView cookies (stream host + referer host) so authenticated iframe streams load
         val cookieParts = linkedSetOf<String>()
         extraHeaders.entries.firstOrNull { it.key.equals("cookie", ignoreCase = true) }?.value
             ?.takeIf { it.isNotBlank() }?.let { cookieParts.add(it.trim()) }
@@ -90,9 +94,17 @@ object StreamDataSourceFactory {
         val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
 
         val itemBuilder = MediaItem.Builder().setUri(parsed)
-        inferMimeType(mediaUri)?.let { itemBuilder.setMimeType(it) }
+        val mime = if (forceHls) MimeTypes.APPLICATION_M3U8 else inferManifestMimeOnly(mediaUri)
+        if (mime != null) itemBuilder.setMimeType(mime)
 
-        return DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(itemBuilder.build())
+        if (forceHls) {
+            return HlsMediaSource.Factory(dataSourceFactory)
+                .setAllowChunklessPreparation(true)
+                .createMediaSource(itemBuilder.build())
+        }
+
+        val extractors = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)
+        return DefaultMediaSourceFactory(dataSourceFactory, extractors).createMediaSource(itemBuilder.build())
     }
 
     fun buildHeadersBundleMap(
@@ -127,21 +139,18 @@ object StreamDataSourceFactory {
     private fun defaultRefererFor(mediaUri: String): String? {
         val low = mediaUri.lowercase(Locale.US)
         return when {
-            low.contains("googlevideo.com") -> "https://www.blogger.com/"
-            low.contains("googleusercontent.com") -> "https://www.blogger.com/"
+            low.contains("googlevideo.com") || low.contains("googleusercontent.com") -> "https://www.blogger.com/"
             else -> originFromUrl(mediaUri)?.let { "$it/" }
         }
     }
 
-    private fun inferMimeType(url: String): String? {
+    /** Only hint streaming manifests; let DefaultExtractorsFactory auto-sniff progressive formats safely! */
+    private fun inferManifestMimeOnly(url: String): String? {
         val low = url.lowercase(Locale.US)
         val path = low.substringBefore('?').substringBefore('#')
         return when {
             path.endsWith(".m3u8") || low.contains(".m3u8?") -> MimeTypes.APPLICATION_M3U8
             path.endsWith(".mpd") || low.contains(".mpd?") -> MimeTypes.APPLICATION_MPD
-            path.endsWith(".webm") || low.contains("mime=video/webm") || low.contains("mime=video%2fwebm") -> MimeTypes.VIDEO_WEBM
-            path.endsWith(".mp4") || low.contains("mime=video/mp4") || low.contains("mime=video%2fmp4") || low.contains("googlevideo.com/videoplayback") -> MimeTypes.VIDEO_MP4
-            path.endsWith(".mkv") -> MimeTypes.VIDEO_MATROSKA
             else -> null
         }
     }

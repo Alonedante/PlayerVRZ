@@ -1,21 +1,26 @@
 package io.playervrz.app.web
 
 import android.annotation.SuppressLint
+import android.app.Presentation
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
+import android.graphics.SurfaceTexture
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
 import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.os.SystemClock
+import android.view.Display
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.View
@@ -136,7 +141,15 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     private var sensorManager: SensorManager? = null
     private var rotationSensor: Sensor? = null
 
-    // Double-buffered persistent bitmaps prevent flashing / partial-draw artifacts
+    // Hardware VirtualDisplay + Presentation pipeline (renders live HTML5 <video> at 60 FPS in VR!)
+    private var displayManager: DisplayManager? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var webSurface: Surface? = null
+    private var webPresentation: WebVrPresentation? = null
+    private var fallbackContainer: FrameLayout? = null
+    @Volatile private var useOesVirtualDisplay = false
+
+    // Double-buffered fallback bitmaps used ONLY if VirtualDisplay is unavailable
     private val frameA: Bitmap = Bitmap.createBitmap(WEB_W, WEB_H, Bitmap.Config.ARGB_8888)
     private val frameB: Bitmap = Bitmap.createBitmap(WEB_W, WEB_H, Bitmap.Config.ARGB_8888)
     private var canvasA: Canvas = Canvas(frameA)
@@ -178,9 +191,34 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     private val drawFrameLoop = object : Runnable {
         override fun run() {
             if (!running) return
-            captureWebViewBitmap()
+            if (!useOesVirtualDisplay) {
+                captureWebViewBitmap()
+            }
             updateGazeFuse()
-            mainHandler.postDelayed(this, 40L) // stable ~25 FPS full-frame upload without GPU contention
+            mainHandler.postDelayed(this, if (useOesVirtualDisplay) 32L else 40L)
+        }
+    }
+
+    private class WebVrPresentation(
+        outerContext: Context,
+        display: Display,
+        private val targetWebView: WebView,
+        private val w: Int,
+        private val h: Int
+    ) : Presentation(outerContext, display) {
+        override fun onCreate(savedInstanceState: Bundle?) {
+            super.onCreate(savedInstanceState)
+            window?.addFlags(
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            )
+            val root = FrameLayout(context).apply {
+                setBackgroundColor(AndroidColor.rgb(15, 18, 24))
+            }
+            (targetWebView.parent as? FrameLayout)?.removeView(targetWebView)
+            targetWebView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            root.addView(targetWebView, FrameLayout.LayoutParams(w, h))
+            setContentView(root, FrameLayout.LayoutParams(w, h))
         }
     }
 
@@ -190,18 +228,15 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideSystemBars()
         browserStore = BrowserStore(this)
+        displayManager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
 
         val initialUrl = intent.getStringExtra(EXTRA_URL)?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         rotationSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
             ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
 
-        val vrRenderer = VrShaderRenderer { /* Video OES unused in browserMode; uses GL_TEXTURE_2D */ }
-        renderer = vrRenderer
-
-        // Full-size measured WebView rendered cleanly in software layer for rock-solid capture
         val wv = WebView(this).apply {
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             layoutParams = FrameLayout.LayoutParams(WEB_W, WEB_H)
             measure(
                 View.MeasureSpec.makeMeasureSpec(WEB_W, View.MeasureSpec.EXACTLY),
@@ -212,6 +247,15 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             configureWebView(this)
         }
         webView = wv
+
+        val vrRenderer = VrShaderRenderer { surfaceTexture ->
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    attachWebViewToVirtualDisplay(surfaceTexture)
+                }
+            }
+        }
+        renderer = vrRenderer
 
         val app = application as PlayerVrzApp
         lifecycleScope.launch {
@@ -233,12 +277,12 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             PlayerVrzTheme(privateSession = s.privateSession) {
                 val accent = MaterialTheme.colorScheme.primary
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
-                    // Hidden full-size WebView container translated offscreen (NEVER clipped to 1.dp!)
+                    // Offscreen fallback container (only receives WebView if VirtualDisplay is unavailable)
                     AndroidView(
                         factory = { ctx ->
                             FrameLayout(ctx).apply {
                                 translationX = -8000f
-                                addView(wv, FrameLayout.LayoutParams(WEB_W, WEB_H))
+                                fallbackContainer = this
                             }
                         },
                         modifier = Modifier.size(width = 1280.dp, height = 720.dp)
@@ -676,12 +720,12 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             }
 
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                val lastUrl = urlState.value.ifBlank { settingsState.value.browserHomepage.ifBlank { "https://duckduckgo.com" } }
                 val parent = view?.parent as? FrameLayout
                 parent?.removeView(view)
                 view?.destroy()
-                val lastUrl = urlState.value.ifBlank { settingsState.value.browserHomepage.ifBlank { "https://duckduckgo.com" } }
                 val replacement = WebView(this@VrBrowserActivity).apply {
-                    setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                    setLayerType(if (useOesVirtualDisplay) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_SOFTWARE, null)
                     layoutParams = FrameLayout.LayoutParams(WEB_W, WEB_H)
                     measure(
                         View.MeasureSpec.makeMeasureSpec(WEB_W, View.MeasureSpec.EXACTLY),
@@ -692,7 +736,19 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                     configureWebView(this)
                 }
                 webView = replacement
-                parent?.addView(replacement, FrameLayout.LayoutParams(WEB_W, WEB_H))
+                if (useOesVirtualDisplay) {
+                    val vdDisplay = virtualDisplay?.display
+                    if (vdDisplay != null) {
+                        runCatching { webPresentation?.dismiss() }
+                        webPresentation = WebVrPresentation(this@VrBrowserActivity, vdDisplay, replacement, WEB_W, WEB_H).also {
+                            it.show()
+                        }
+                    } else {
+                        parent?.addView(replacement, FrameLayout.LayoutParams(WEB_W, WEB_H))
+                    }
+                } else {
+                    (fallbackContainer ?: parent)?.addView(replacement, FrameLayout.LayoutParams(WEB_W, WEB_H))
+                }
                 replacement.loadUrl(lastUrl)
                 return true
             }
@@ -749,12 +805,54 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
         webView?.loadUrl(dest)
     }
 
+    private fun attachWebViewToVirtualDisplay(surfaceTexture: SurfaceTexture) {
+        val wv = webView ?: return
+        releaseVirtualDisplay()
+        val ok = runCatching {
+            surfaceTexture.setDefaultBufferSize(WEB_W, WEB_H)
+            val surf = Surface(surfaceTexture)
+            val vd = displayManager?.createVirtualDisplay(
+                "PlayerVRZ-Web",
+                WEB_W,
+                WEB_H,
+                240,
+                surf,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+            ) ?: error("VirtualDisplay unavailable")
+            webSurface = surf
+            virtualDisplay = vd
+            val pres = WebVrPresentation(this, vd.display, wv, WEB_W, WEB_H)
+            pres.show()
+            webPresentation = pres
+        }.isSuccess
+
+        if (ok) {
+            useOesVirtualDisplay = true
+        } else {
+            useOesVirtualDisplay = false
+            (wv.parent as? FrameLayout)?.removeView(wv)
+            wv.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+            fallbackContainer?.addView(wv, FrameLayout.LayoutParams(WEB_W, WEB_H))
+        }
+        syncRenderer()
+    }
+
+    private fun releaseVirtualDisplay() {
+        runCatching { webPresentation?.dismiss() }
+        webPresentation = null
+        runCatching { virtualDisplay?.release() }
+        virtualDisplay = null
+        runCatching { webSurface?.release() }
+        webSurface = null
+    }
+
     private fun syncRenderer() {
         renderer?.config = VrRenderConfig(
             settings = settingsState.value,
             splitStereo = splitStereoState.value,
             videoAspect = WEB_W.toFloat() / WEB_H.toFloat(),
             browserMode = true,
+            useOesForBrowser = useOesVirtualDisplay,
             browserCenterY = PANEL_CENTER_Y,
             browserWidthM = PANEL_WIDTH,
             browserDistanceM = PANEL_DIST,
@@ -819,6 +917,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     override fun onDestroy() {
         running = false
         mainHandler.removeCallbacks(drawFrameLoop)
+        releaseVirtualDisplay()
         webView?.destroy()
         webView = null
         if (!frameA.isRecycled) frameA.recycle()

@@ -73,6 +73,7 @@ class RegularPlayerActivity : ComponentActivity() {
     private var streamHeaders: Map<String, String> = emptyMap()
     private var sourcePageUrl: String? = null
     private var retriedWithoutReferer = false
+    private var retriedForceHls = false
     private var errorText by mutableStateOf<String?>(null)
     private var inPip by mutableStateOf(false)
 
@@ -101,15 +102,20 @@ class RegularPlayerActivity : ComponentActivity() {
                     val isHttp = mediaUri.startsWith("http://") || mediaUri.startsWith("https://")
                     if (isHttp && !retriedWithoutReferer) {
                         retriedWithoutReferer = true
-                        loadSource(stripOriginReferer = true, seekMs = currentPosition.coerceAtLeast(0L))
+                        loadSource(stripOriginReferer = true, forceHls = false, seekMs = currentPosition.coerceAtLeast(0L))
                         return
                     }
-                    errorText = error.localizedMessage ?: "O site bloqueou ou expirou este link de vídeo."
+                    if (isHttp && !retriedForceHls) {
+                        retriedForceHls = true
+                        loadSource(stripOriginReferer = false, forceHls = true, seekMs = currentPosition.coerceAtLeast(0L))
+                        return
+                    }
+                    errorText = "Este site usa player protegido/incorporado (${error.cause?.localizedMessage ?: error.localizedMessage ?: "Source error"}). Abra no navegador para assistir."
                 }
             })
         }
         if (mediaUri.isNotBlank()) {
-            loadSource(stripOriginReferer = false, seekMs = startPos)
+            loadSource(stripOriginReferer = false, forceHls = false, seekMs = startPos)
         }
 
         lifecycleScope.launch {
@@ -189,8 +195,9 @@ class RegularPlayerActivity : ComponentActivity() {
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Button(onClick = {
                                         retriedWithoutReferer = false
+                                        retriedForceHls = false
                                         errorText = null
-                                        loadSource(stripOriginReferer = false, seekMs = 0L)
+                                        loadSource(stripOriginReferer = false, forceHls = false, seekMs = 0L)
                                     }) { Text("Tentar novamente", fontSize = 12.sp) }
                                     OutlinedButton(onClick = {
                                         val fallback = sourcePageUrl?.takeIf { it.startsWith("http") } ?: mediaUri
@@ -206,14 +213,15 @@ class RegularPlayerActivity : ComponentActivity() {
         }
     }
 
-    private fun loadSource(stripOriginReferer: Boolean, seekMs: Long) {
+    private fun loadSource(stripOriginReferer: Boolean, forceHls: Boolean, seekMs: Long) {
         val source = StreamDataSourceFactory.buildMediaSource(
             context = this,
             mediaUri = mediaUri,
             referer = streamReferer,
             userAgent = streamUserAgent,
             extraHeaders = streamHeaders,
-            stripOriginReferer = stripOriginReferer
+            stripOriginReferer = stripOriginReferer,
+            forceHls = forceHls
         )
         player.setMediaSource(source)
         player.prepare()

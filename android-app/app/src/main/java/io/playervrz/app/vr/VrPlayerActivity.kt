@@ -133,6 +133,7 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
     private var streamHeaders: Map<String, String> = emptyMap()
     private var sourcePageUrl: String? = null
     private var retriedWithoutReferer = false
+    private var retriedForceHls = false
 
     private val currentSettings = mutableStateOf(PlayerVrzSettings())
     private val screenTypeState = mutableStateOf(ScreenType.FLAT)
@@ -302,249 +303,410 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                         )
                     }
 
-                    // Buffering spinner so third-party streams never look like a dead black screen
+                    // Buffering spinner mirrored per-eye when lenses are active
                     if (isBufferingState.value && playerErrorState.value == null) {
-                        Box(
-                            Modifier
-                                .align(Alignment.Center)
-                                .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-                                .padding(horizontal = 18.dp, vertical = 12.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                CircularProgressIndicator(color = accent, strokeWidth = 2.5.dp, modifier = Modifier.size(20.dp))
-                                Text("Carregando vídeo...", color = Color.White, fontSize = 12.sp)
-                            }
-                        }
-                    }
-
-                    // Clear playback error overlay with retry & browser fallback
-                    playerErrorState.value?.let { errMsg ->
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = VrzSurface.copy(alpha = 0.96f),
-                            border = BorderStroke(1.dp, VrzOutline),
-                            modifier = Modifier.align(Alignment.Center).padding(horizontal = 28.dp)
-                        ) {
-                            Column(
-                                Modifier.padding(18.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                        val spinner: @Composable () -> Unit = {
+                            Box(
+                                Modifier
+                                    .background(Color.Black.copy(alpha = 0.68f), RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
                             ) {
-                                Text("Não foi possível reproduzir este link", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                Text(errMsg, color = VrzTextDim, fontSize = 12.sp)
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Button(onClick = {
-                                        retriedWithoutReferer = false
-                                        playerErrorState.value = null
-                                        reloadMedia(stripOriginReferer = false)
-                                    }) { Text("Tentar novamente", fontSize = 12.sp) }
-                                    OutlinedButton(onClick = {
-                                        val fallbackUrl = sourcePageUrl?.takeIf { it.startsWith("http") } ?: mediaUri
-                                        startActivity(WebPlayerActivity.createIntent(this@VrPlayerActivity, fallbackUrl))
-                                        finish()
-                                    }) { Text("Abrir no navegador", fontSize = 12.sp) }
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    CircularProgressIndicator(color = accent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                    Text("Carregando...", color = Color.White, fontSize = 11.sp)
                                 }
                             }
                         }
+                        if (split) {
+                            Row(Modifier.fillMaxSize()) {
+                                Box(Modifier.weight(1f).fillMaxSize(), contentAlignment = Alignment.Center) { spinner() }
+                                Box(Modifier.weight(1f).fillMaxSize(), contentAlignment = Alignment.Center) { spinner() }
+                            }
+                        } else {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { spinner() }
+                        }
                     }
 
-                    // Animated HUD Overlay
+                    // Error overlay mirrored per-eye when lenses are active so user never goes cross-eyed
+                    playerErrorState.value?.let { errMsg ->
+                        val errCard: @Composable () -> Unit = {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = VrzSurface.copy(alpha = 0.96f),
+                                border = BorderStroke(1.dp, VrzOutline),
+                                modifier = Modifier.padding(horizontal = if (split) 12.dp else 28.dp)
+                            ) {
+                                Column(
+                                    Modifier.padding(if (split) 12.dp else 18.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        "Não foi possível abrir no player direto",
+                                        color = Color.White,
+                                        fontSize = if (split) 12.sp else 15.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(errMsg, color = VrzTextDim, fontSize = if (split) 10.sp else 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Button(onClick = {
+                                            retriedWithoutReferer = false
+                                            retriedForceHls = false
+                                            playerErrorState.value = null
+                                            reloadMedia(stripOriginReferer = false, forceHls = false)
+                                        }) { Text("Tentar", fontSize = if (split) 10.sp else 12.sp) }
+                                        OutlinedButton(onClick = {
+                                            val fallbackUrl = sourcePageUrl?.takeIf { it.startsWith("http") } ?: mediaUri
+                                            startActivity(VrBrowserActivity.createIntent(this@VrPlayerActivity, fallbackUrl))
+                                            finish()
+                                        }) { Text("Player Web VR", fontSize = if (split) 10.sp else 12.sp) }
+                                    }
+                                }
+                            }
+                        }
+                        if (split) {
+                            Row(Modifier.fillMaxSize()) {
+                                Box(Modifier.weight(1f).fillMaxSize(), contentAlignment = Alignment.Center) { errCard() }
+                                Box(Modifier.weight(1f).fillMaxSize(), contentAlignment = Alignment.Center) { errCard() }
+                            }
+                        } else {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { errCard() }
+                        }
+                    }
+
+                    // Fixed-to-Screen Floating HUD: mirrored per-eye in SBS goggles mode so user NEVER needs to remove headset!
                     AnimatedVisibility(
                         visible = hudVisible,
                         enter = fadeIn(),
                         exit = fadeOut(),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.34f))
-                                .clickable(
-                                    indication = null,
-                                    interactionSource = remember { MutableInteractionSource() }
-                                ) { hudVisibleState.value = false }
-                        ) {
-                            // Top Bar
+                        val seekBy: (Long) -> Unit = { deltaMs ->
+                            player?.let { p ->
+                                val maxDur = p.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+                                p.seekTo((p.currentPosition + deltaMs).coerceIn(0L, maxDur))
+                            }
+                        }
+                        val cycleSpeed: () -> Unit = {
+                            val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+                            val next = speeds[(speeds.indexOfFirst { it >= speed }.coerceAtLeast(0) + 1) % speeds.size]
+                            speedState.floatValue = next
+                            player?.setPlaybackSpeed(next)
+                        }
+                        val togglePlay: () -> Unit = {
+                            player?.let { if (it.isPlaying) it.pause() else it.play() }
+                        }
+                        val toggleMute: () -> Unit = {
+                            val next = !muted
+                            isMutedState.value = next
+                            player?.volume = if (next) 0f else 1f
+                        }
+
+                        if (split) {
+                            // Dual-eye head-locked floating dock (mirrored identically in Left & Right lenses!)
                             Row(
                                 Modifier
-                                    .fillMaxWidth()
-                                    .align(Alignment.TopCenter)
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                    .fillMaxSize()
+                                    .clickable(
+                                        indication = null,
+                                        interactionSource = remember { MutableInteractionSource() }
+                                    ) { hudVisibleState.value = false }
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                    IconButton(onClick = { saveAndFinish() }) {
-                                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Voltar", tint = Color.White)
-                                    }
-                                    Column {
-                                        Text(mediaTitle, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("${screen.shortLabel} · ${stereo.shortLabel} · ${env.label}", color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp)
-                                    }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    FilterChip(
-                                        selected = split,
-                                        onClick = { splitStereoState.value = !split; syncRendererConfig() },
-                                        label = { Text(if (split) "Lentes SBS" else "Tela 3D", fontSize = 11.sp) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = accent,
-                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                                            containerColor = VrzSurface.copy(alpha = 0.85f),
-                                            labelColor = Color.White
-                                        )
-                                    )
-                                    IconButton(onClick = {
-                                        tuningOpenState.value = !tuningOpenState.value
-                                    }) {
-                                        Icon(Icons.Rounded.Tune, contentDescription = "Ajustes VR", tint = if (tuningOpen) accent else Color.White)
-                                    }
-                                    IconButton(onClick = {
-                                        startActivity(VrBrowserActivity.createIntent(this@VrPlayerActivity, null))
-                                    }) {
-                                        Icon(Icons.Rounded.Public, contentDescription = "Navegador VR", tint = Color.White)
-                                    }
-                                    IconButton(onClick = {
-                                        startActivity(
-                                            RegularPlayerActivity.createIntent(
-                                                this@VrPlayerActivity,
-                                                mediaUri,
+                                repeat(2) {
+                                    Box(Modifier.weight(1f).fillMaxSize().padding(horizontal = 10.dp, vertical = 10.dp)) {
+                                        // Top mini header fixed in each eye
+                                        Row(
+                                            Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            IconButton(onClick = { saveAndFinish() }, modifier = Modifier.size(30.dp)) {
+                                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Voltar", tint = Color.White, modifier = Modifier.size(18.dp))
+                                            }
+                                            Text(
                                                 mediaTitle,
-                                                player?.currentPosition?.coerceAtLeast(0L) ?: 0L,
-                                                referer = streamReferer,
-                                                userAgent = streamUserAgent,
-                                                headers = streamHeaders,
-                                                sourcePageUrl = sourcePageUrl
+                                                color = Color.White,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f).padding(horizontal = 4.dp)
                                             )
-                                        )
-                                        finish()
-                                    }) {
-                                        Icon(Icons.Rounded.ViewInAr, contentDescription = "Modo 2D", tint = Color.White)
+                                            QuickCycleChip("3D") { splitStereoState.value = false; syncRendererConfig() }
+                                        }
+
+                                        // Fixed Floating Bottom Control Deck inside EACH eye!
+                                        Surface(
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = VrzSurface.copy(alpha = 0.88f),
+                                            border = BorderStroke(1.dp, VrzOutline),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .fillMaxWidth()
+                                                .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {}
+                                        ) {
+                                            Column(
+                                                Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                                    Text(formatDurationMs(posMs), color = VrzText, fontSize = 9.sp)
+                                                    Slider(
+                                                        value = (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f),
+                                                        onValueChange = { frac -> player?.seekTo((frac * durMs).toLong()) },
+                                                        colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
+                                                        modifier = Modifier.weight(1f).padding(horizontal = 4.dp)
+                                                    )
+                                                    Text(formatDurationMs(durMs), color = VrzTextDim, fontSize = 9.sp)
+                                                }
+                                                Row(
+                                                    Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    SeekPill("-30s") { seekBy(-30_000L) }
+                                                    SeekPill("-10s") { seekBy(-10_000L) }
+                                                    Surface(
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        color = accent,
+                                                        modifier = Modifier.clickable { togglePlay() }
+                                                    ) {
+                                                        Icon(
+                                                            if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                            contentDescription = "Play/Pause",
+                                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp).size(20.dp)
+                                                        )
+                                                    }
+                                                    SeekPill("+10s") { seekBy(10_000L) }
+                                                    SeekPill("+30s") { seekBy(30_000L) }
+                                                }
+                                                LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                                                    item {
+                                                        QuickCycleChip(if (muted) "Mudo" else "Som") { toggleMute() }
+                                                    }
+                                                    item {
+                                                        QuickCycleChip("${speed}x") { cycleSpeed() }
+                                                    }
+                                                    item {
+                                                        QuickCycleChip("Centro") { vrRenderer.recenter() }
+                                                    }
+                                                    items(listOf(ScreenType.FLAT, ScreenType.DOME_180, ScreenType.DOME_220, ScreenType.SPHERE_360)) { mode ->
+                                                        FilterChip(
+                                                            selected = screen == mode,
+                                                            onClick = { screenTypeState.value = mode; syncRendererConfig() },
+                                                            label = { Text(mode.shortLabel, fontSize = 9.sp) },
+                                                            colors = FilterChipDefaults.filterChipColors(
+                                                                selectedContainerColor = accent,
+                                                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                                                containerColor = VrzSurface2,
+                                                                labelColor = VrzText
+                                                            )
+                                                        )
+                                                    }
+                                                    items(StereoType.entries) { st ->
+                                                        FilterChip(
+                                                            selected = stereo == st,
+                                                            onClick = { stereoTypeState.value = st; syncRendererConfig() },
+                                                            label = { Text(st.shortLabel, fontSize = 9.sp) },
+                                                            colors = FilterChipDefaults.filterChipColors(
+                                                                selectedContainerColor = MaterialTheme.colorScheme.secondary,
+                                                                selectedLabelColor = MaterialTheme.colorScheme.onSecondary,
+                                                                containerColor = VrzSurface2,
+                                                                labelColor = VrzText
+                                                            )
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
-
-                            // Bottom Controls Deck
-                            Surface(
-                                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-                                color = VrzSurface.copy(alpha = 0.90f),
-                                border = BorderStroke(1.dp, VrzOutline),
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {}
+                        } else {
+                            // Full-screen 3D Magic Window HUD (fixed bottom dock)
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.28f))
+                                    .clickable(
+                                        indication = null,
+                                        interactionSource = remember { MutableInteractionSource() }
+                                    ) { hudVisibleState.value = false }
                             ) {
-                                Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (tuningOpen) {
-                                        VrQuickTuningPanel(
-                                            zoom = zoom,
-                                            distCm = dist,
-                                            curve = curve,
-                                            anaglyph = anaglyph,
-                                            accent = accent,
-                                            onZoom = { zoomState.value = it; syncRendererConfig() },
-                                            onDist = { distanceCmState.value = it; syncRendererConfig() },
-                                            onCurve = { curveState.value = it; syncRendererConfig() },
-                                            onToggleAnaglyph = { anaglyphState.value = !anaglyphState.value; syncRendererConfig() },
-                                            onSaveMemory = {
-                                                lifecycleScope.launch {
-                                                    app.store.rememberMediaFormat(mediaUri, screen, stereo, eyeSwapState.value)
+                                // Top Bar
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .align(Alignment.TopCenter)
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        IconButton(onClick = { saveAndFinish() }) {
+                                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Voltar", tint = Color.White)
+                                        }
+                                        Column {
+                                            Text(mediaTitle, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("${screen.shortLabel} · ${stereo.shortLabel} · ${env.label}", color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp)
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = { splitStereoState.value = true; syncRendererConfig() },
+                                            label = { Text("Lentes SBS", fontSize = 11.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                containerColor = accent,
+                                                labelColor = MaterialTheme.colorScheme.onPrimary
+                                            )
+                                        )
+                                        IconButton(onClick = { tuningOpenState.value = !tuningOpenState.value }) {
+                                            Icon(Icons.Rounded.Tune, contentDescription = "Ajustes VR", tint = if (tuningOpen) accent else Color.White)
+                                        }
+                                        IconButton(onClick = {
+                                            startActivity(VrBrowserActivity.createIntent(this@VrPlayerActivity, sourcePageUrl))
+                                        }) {
+                                            Icon(Icons.Rounded.Public, contentDescription = "Navegador VR", tint = Color.White)
+                                        }
+                                        IconButton(onClick = {
+                                            startActivity(
+                                                RegularPlayerActivity.createIntent(
+                                                    this@VrPlayerActivity,
+                                                    mediaUri,
+                                                    mediaTitle,
+                                                    player?.currentPosition?.coerceAtLeast(0L) ?: 0L,
+                                                    referer = streamReferer,
+                                                    userAgent = streamUserAgent,
+                                                    headers = streamHeaders,
+                                                    sourcePageUrl = sourcePageUrl
+                                                )
+                                            )
+                                            finish()
+                                        }) {
+                                            Icon(Icons.Rounded.ViewInAr, contentDescription = "Modo 2D", tint = Color.White)
+                                        }
+                                    }
+                                }
+
+                                // Fixed Floating Bottom Deck
+                                Surface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = VrzSurface.copy(alpha = 0.90f),
+                                    border = BorderStroke(1.dp, VrzOutline),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                                        .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {}
+                                ) {
+                                    Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (tuningOpen) {
+                                            VrQuickTuningPanel(
+                                                zoom = zoom,
+                                                distCm = dist,
+                                                curve = curve,
+                                                anaglyph = anaglyph,
+                                                accent = accent,
+                                                onZoom = { zoomState.value = it; syncRendererConfig() },
+                                                onDist = { distanceCmState.value = it; syncRendererConfig() },
+                                                onCurve = { curveState.value = it; syncRendererConfig() },
+                                                onToggleAnaglyph = { anaglyphState.value = !anaglyphState.value; syncRendererConfig() },
+                                                onSaveMemory = {
+                                                    lifecycleScope.launch {
+                                                        app.store.rememberMediaFormat(mediaUri, screen, stereo, eyeSwapState.value)
+                                                    }
+                                                    Toast.makeText(this@VrPlayerActivity, "Formato memorizado para este vídeo", Toast.LENGTH_SHORT).show()
                                                 }
-                                                Toast.makeText(this@VrPlayerActivity, "Formato memorizado para este vídeo", Toast.LENGTH_SHORT).show()
-                                            }
-                                        )
-                                    }
-
-                                    // Seek bar
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                        Text(formatDurationMs(posMs), color = VrzText, fontSize = 11.sp)
-                                        Slider(
-                                            value = (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f),
-                                            onValueChange = { frac -> player?.seekTo((frac * durMs).toLong()) },
-                                            colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
-                                            modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
-                                        )
-                                        Text(formatDurationMs(durMs), color = VrzTextDim, fontSize = 11.sp)
-                                    }
-
-                                    // Main playback buttons + quick chips
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            IconButton(onClick = { player?.let { it.seekTo((it.currentPosition - s.timeSkipSec * 1000L).coerceAtLeast(0L)) } }) {
-                                                Icon(Icons.Rounded.FastRewind, contentDescription = "Voltar", tint = Color.White)
-                                            }
-                                            IconButton(onClick = { player?.let { if (it.isPlaying) it.pause() else it.play() } }) {
-                                                Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = "Play/Pause", tint = accent, modifier = Modifier.size(32.dp))
-                                            }
-                                            IconButton(onClick = { player?.let { it.seekTo(it.currentPosition + s.timeSkipSec * 1000L) } }) {
-                                                Icon(Icons.Rounded.FastForward, contentDescription = "Avançar", tint = Color.White)
-                                            }
-                                            IconButton(onClick = {
-                                                val next = !muted
-                                                isMutedState.value = next
-                                                player?.volume = if (next) 0f else 1f
-                                            }) {
-                                                Icon(if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp, contentDescription = "Áudio", tint = Color.White)
-                                            }
-                                            IconButton(onClick = { vrRenderer.recenter() }) {
-                                                Icon(Icons.Rounded.CenterFocusStrong, contentDescription = "Recentralizar", tint = Color.White)
-                                            }
-                                            IconButton(onClick = { eyeSwapState.value = !eyeSwapState.value; syncRendererConfig() }) {
-                                                Icon(Icons.Rounded.SwapHoriz, contentDescription = "Inverter olhos", tint = if (eyeSwapState.value) accent else Color.White)
-                                            }
+                                            )
                                         }
 
-                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            item {
-                                                QuickCycleChip("${speed}x") {
-                                                    val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
-                                                    val next = speeds[(speeds.indexOfFirst { it >= speed }.coerceAtLeast(0) + 1) % speeds.size]
-                                                    speedState.floatValue = next
-                                                    player?.setPlaybackSpeed(next)
+                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                            Text(formatDurationMs(posMs), color = VrzText, fontSize = 11.sp)
+                                            Slider(
+                                                value = (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f),
+                                                onValueChange = { frac -> player?.seekTo((frac * durMs).toLong()) },
+                                                colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
+                                                modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                                            )
+                                            Text(formatDurationMs(durMs), color = VrzTextDim, fontSize = 11.sp)
+                                        }
+
+                                        Row(
+                                            Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                SeekPill("-30s") { seekBy(-30_000L) }
+                                                SeekPill("-10s") { seekBy(-10_000L) }
+                                                Surface(
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    color = accent,
+                                                    modifier = Modifier.clickable { togglePlay() }
+                                                ) {
+                                                    Icon(
+                                                        if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                        contentDescription = "Play/Pause",
+                                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp).size(26.dp)
+                                                    )
+                                                }
+                                                SeekPill("+10s") { seekBy(10_000L) }
+                                                SeekPill("+30s") { seekBy(30_000L) }
+                                                IconButton(onClick = toggleMute) {
+                                                    Icon(if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp, contentDescription = "Áudio", tint = Color.White)
+                                                }
+                                                IconButton(onClick = { vrRenderer.recenter() }) {
+                                                    Icon(Icons.Rounded.CenterFocusStrong, contentDescription = "Recentralizar", tint = Color.White)
+                                                }
+                                                IconButton(onClick = { eyeSwapState.value = !eyeSwapState.value; syncRendererConfig() }) {
+                                                    Icon(Icons.Rounded.SwapHoriz, contentDescription = "Inverter olhos", tint = if (eyeSwapState.value) accent else Color.White)
                                                 }
                                             }
-                                            items(ScreenType.entries) { mode ->
-                                                FilterChip(
-                                                    selected = screen == mode,
-                                                    onClick = { screenTypeState.value = mode; syncRendererConfig() },
-                                                    label = { Text(mode.shortLabel, fontSize = 11.sp) },
-                                                    colors = FilterChipDefaults.filterChipColors(
-                                                        selectedContainerColor = accent,
-                                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                                                        containerColor = VrzSurface2,
-                                                        labelColor = VrzText
+
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                item { QuickCycleChip("${speed}x") { cycleSpeed() } }
+                                                items(ScreenType.entries) { mode ->
+                                                    FilterChip(
+                                                        selected = screen == mode,
+                                                        onClick = { screenTypeState.value = mode; syncRendererConfig() },
+                                                        label = { Text(mode.shortLabel, fontSize = 11.sp) },
+                                                        colors = FilterChipDefaults.filterChipColors(
+                                                            selectedContainerColor = accent,
+                                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                                            containerColor = VrzSurface2,
+                                                            labelColor = VrzText
+                                                        )
                                                     )
-                                                )
-                                            }
-                                            items(StereoType.entries) { st ->
-                                                FilterChip(
-                                                    selected = stereo == st,
-                                                    onClick = { stereoTypeState.value = st; syncRendererConfig() },
-                                                    label = { Text(st.shortLabel, fontSize = 11.sp) },
-                                                    colors = FilterChipDefaults.filterChipColors(
-                                                        selectedContainerColor = MaterialTheme.colorScheme.secondary,
-                                                        selectedLabelColor = MaterialTheme.colorScheme.onSecondary,
-                                                        containerColor = VrzSurface2,
-                                                        labelColor = VrzText
+                                                }
+                                                items(StereoType.entries) { st ->
+                                                    FilterChip(
+                                                        selected = stereo == st,
+                                                        onClick = { stereoTypeState.value = st; syncRendererConfig() },
+                                                        label = { Text(st.shortLabel, fontSize = 11.sp) },
+                                                        colors = FilterChipDefaults.filterChipColors(
+                                                            selectedContainerColor = MaterialTheme.colorScheme.secondary,
+                                                            selectedLabelColor = MaterialTheme.colorScheme.onSecondary,
+                                                            containerColor = VrzSurface2,
+                                                            labelColor = VrzText
+                                                        )
                                                     )
-                                                )
-                                            }
-                                            items(VrEnvironment.entries) { room ->
-                                                FilterChip(
-                                                    selected = env == room,
-                                                    onClick = { envState.value = room; syncRendererConfig() },
-                                                    label = { Text(room.label, fontSize = 11.sp) },
-                                                    colors = FilterChipDefaults.filterChipColors(
-                                                        selectedContainerColor = accent.copy(alpha = 0.25f),
-                                                        selectedLabelColor = accent,
-                                                        containerColor = VrzSurface2,
-                                                        labelColor = VrzTextDim
+                                                }
+                                                items(VrEnvironment.entries) { room ->
+                                                    FilterChip(
+                                                        selected = env == room,
+                                                        onClick = { envState.value = room; syncRendererConfig() },
+                                                        label = { Text(room.label, fontSize = 11.sp) },
+                                                        colors = FilterChipDefaults.filterChipColors(
+                                                            selectedContainerColor = accent.copy(alpha = 0.25f),
+                                                            selectedLabelColor = accent,
+                                                            containerColor = VrzSurface2,
+                                                            labelColor = VrzTextDim
+                                                        )
                                                     )
-                                                )
+                                                }
                                             }
                                         }
                                     }
@@ -596,21 +758,27 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                     if (isHttp && !retriedWithoutReferer) {
                         retriedWithoutReferer = true
                         isBufferingState.value = true
-                        reloadMedia(stripOriginReferer = true)
+                        reloadMedia(stripOriginReferer = true, forceHls = false)
+                        return
+                    }
+                    if (isHttp && !retriedForceHls) {
+                        retriedForceHls = true
+                        isBufferingState.value = true
+                        reloadMedia(stripOriginReferer = false, forceHls = true)
                         return
                     }
                     isBufferingState.value = false
                     playerErrorState.value = when (error.errorCode) {
                         PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
-                            "O site bloqueou o acesso direto ao vídeo (${error.message ?: "HTTP 403"}). Abra pelo navegador para assistir."
+                            "O site bloqueou o acesso direto (${error.cause?.message ?: "HTTP 403"}). Toque em Player Web VR para assistir direto no player do site."
                         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
-                            "Sem resposta do servidor de vídeo. Verifique a conexão ou tente novamente."
+                            "Servidor de vídeo sem resposta. Tente novamente ou abra no Player Web VR."
                         PlaybackException.ERROR_CODE_DECODING_FAILED,
                         PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ->
-                            "Formato de vídeo não suportado diretamente pelo player."
+                            "Este site usa player protegido/incorporado. Toque em Player Web VR para assistir ao vivo."
                         else ->
-                            error.localizedMessage ?: "Erro ao carregar vídeo de terceiro."
+                            error.cause?.localizedMessage ?: error.localizedMessage ?: "Erro ao carregar vídeo de terceiro."
                     }
                 }
             })
@@ -618,10 +786,10 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
             playWhenReady = true
         }
         player = exo
-        reloadMedia(stripOriginReferer = false)
+        reloadMedia(stripOriginReferer = false, forceHls = false)
     }
 
-    private fun reloadMedia(stripOriginReferer: Boolean) {
+    private fun reloadMedia(stripOriginReferer: Boolean, forceHls: Boolean) {
         val exo = player ?: return
         isBufferingState.value = true
         playerErrorState.value = null
@@ -631,7 +799,8 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
             referer = streamReferer,
             userAgent = streamUserAgent,
             extraHeaders = streamHeaders,
-            stripOriginReferer = stripOriginReferer
+            stripOriginReferer = stripOriginReferer,
+            forceHls = forceHls
         )
         exo.setMediaSource(source)
         exo.prepare()
@@ -713,9 +882,33 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_SPACE || keyCode == KeyEvent.KEYCODE_HEADSETHOOK) {
-            player?.let { if (it.isPlaying) it.pause() else it.play() }
-            return true
+        when (keyCode) {
+            KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_HEADSETHOOK, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                player?.let { if (it.isPlaying) it.pause() else it.play() }
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                player?.let { it.seekTo((it.currentPosition - 10_000L).coerceAtLeast(0L)) }
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                player?.let {
+                    val maxDur = it.duration.takeIf { d -> d > 0 } ?: Long.MAX_VALUE
+                    it.seekTo((it.currentPosition + 10_000L).coerceAtMost(maxDur))
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                player?.let {
+                    val maxDur = it.duration.takeIf { d -> d > 0 } ?: Long.MAX_VALUE
+                    it.seekTo((it.currentPosition + 30_000L).coerceAtMost(maxDur))
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                player?.let { it.seekTo((it.currentPosition - 30_000L).coerceAtLeast(0L)) }
+                return true
+            }
         }
         return super.onKeyDown(keyCode, event)
     }
@@ -814,6 +1007,18 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
             if (headers.isNotEmpty()) putExtra(EXTRA_HEADERS, HashMap(headers))
             sourcePageUrl?.let { putExtra(EXTRA_SOURCE_PAGE, it) }
         }
+    }
+}
+
+@Composable
+private fun SeekPill(label: String, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = VrzSurface2,
+        border = BorderStroke(1.dp, VrzOutline),
+        modifier = Modifier.clickable { onClick() }
+    ) {
+        Text(label, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp))
     }
 }
 

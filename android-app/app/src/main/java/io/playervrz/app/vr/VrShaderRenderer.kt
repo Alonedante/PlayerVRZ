@@ -36,6 +36,7 @@ data class VrRenderConfig(
     val anaglyph: Boolean = false,
     val videoAspect: Float = 16f / 9f,
     val browserMode: Boolean = false,
+    val useOesForBrowser: Boolean = false,
     val browserCenterY: Float = 0f,
     val browserWidthM: Float = 6.2f,
     val browserDistanceM: Float = 4.6f,
@@ -237,8 +238,8 @@ class VrShaderRenderer(
             frameAvailable = false
         }
 
-        // Upload latest flicker-free VR Browser Bitmap if ready
-        if (cfg.browserMode) {
+        // Upload latest fallback VR Browser Bitmap if OES VirtualDisplay isn't active
+        if (cfg.browserMode && !cfg.useOesForBrowser) {
             synchronized(bitmapLock) {
                 pendingBrowserBitmap?.let { bmp ->
                     if (!bmp.isRecycled) {
@@ -422,10 +423,11 @@ class VrShaderRenderer(
 
         // 2. 3D Video / Live Browser Screen
         val mesh = screenMesh ?: return
-        val prog = if (cfg.browserMode) browserProgram else screenProgram
+        val useBrowserBitmap = cfg.browserMode && !cfg.useOesForBrowser
+        val prog = if (useBrowserBitmap) browserProgram else screenProgram
         GLES20.glUseProgram(prog)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        if (cfg.browserMode) {
+        if (useBrowserBitmap) {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, browserTexId)
         } else {
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
@@ -433,9 +435,10 @@ class VrShaderRenderer(
         GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uTex"), 0)
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(prog, "uMvp"), 1, false, mvpMatrix, 0)
 
-        if (!cfg.browserMode) {
+        if (!useBrowserBitmap) {
             GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(prog, "uTexMat"), 1, false, texMatrix, 0)
-            val stereoCode = when (cfg.stereoType) {
+            val isBrowserOes = cfg.browserMode && cfg.useOesForBrowser
+            val stereoCode = if (isBrowserOes) 0 else when (cfg.stereoType) {
                 StereoType.MONO -> 0
                 StereoType.SBS -> 1
                 StereoType.TB -> 2
@@ -443,10 +446,10 @@ class VrShaderRenderer(
             val activeEye = if (cfg.eyeSwap) 1 - eyeIndex else eyeIndex
             GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uStereoMode"), stereoCode)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uEye"), activeEye)
-            GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uHalfWidth"), if (cfg.aspectMode == AspectMode.HALF_WIDTH) 1 else 0)
-            GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uHalfHeight"), if (cfg.aspectMode == AspectMode.HALF_HEIGHT) 1 else 0)
-            GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uEac"), if (cfg.screenType == ScreenType.EAC_360) 1 else 0)
-            GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uFisheye"), if (cfg.projection == ProjectionKind.FISHEYE) 1 else 0)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uHalfWidth"), if (!isBrowserOes && cfg.aspectMode == AspectMode.HALF_WIDTH) 1 else 0)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uHalfHeight"), if (!isBrowserOes && cfg.aspectMode == AspectMode.HALF_HEIGHT) 1 else 0)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uEac"), if (!isBrowserOes && cfg.screenType == ScreenType.EAC_360) 1 else 0)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uFisheye"), if (!isBrowserOes && cfg.projection == ProjectionKind.FISHEYE) 1 else 0)
         }
 
         val aPos = GLES20.glGetAttribLocation(prog, "aPos")

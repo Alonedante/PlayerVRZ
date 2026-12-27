@@ -48,7 +48,12 @@ object AdBlockEngine {
         RegexOption.IGNORE_CASE
     )
 
-    private val streamExtensions = listOf(".m3u8", ".mpd", ".mp4", ".webm", ".mkv", ".mov", ".ts")
+    private val streamExtensions = listOf(".m3u8", ".mpd", ".mp4", ".webm", ".mkv", ".mov")
+
+    private val nonVideoPathRegex = Regex(
+        "(/thumb|/thumbs|/preview|/poster|/sprite|/storyboard|mime=audio|mime%3daudio|\\.jpg|\\.jpeg|\\.png|\\.webp|\\.gif|\\.css|\\.js|\\.woff|\\.svg|\\.ts($|\\?))",
+        RegexOption.IGNORE_CASE
+    )
 
     fun emptyResponse(): WebResourceResponse =
         WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
@@ -98,12 +103,16 @@ object AdBlockEngine {
 
     fun isLikelyStreamUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
-        val low = url.lowercase(Locale.US).substringBefore('?').substringBefore('#')
+        val low = url.lowercase(Locale.US)
+        val path = low.substringBefore('?').substringBefore('#')
+        if (low.startsWith("blob:") || low.startsWith("data:") || low.startsWith("javascript:")) return false
         if (isPreRollOrAdStream(url)) return false
-        return streamExtensions.any { low.endsWith(it) } ||
-            url.contains("mime=video", ignoreCase = true) ||
-            url.contains(".m3u8?", ignoreCase = true) ||
-            url.contains(".mpd?", ignoreCase = true)
+        if (nonVideoPathRegex.containsMatchIn(low)) return false
+        return streamExtensions.any { path.endsWith(it) } ||
+            low.contains("mime=video") ||
+            low.contains("mime%3dvideo") ||
+            low.contains(".m3u8?") ||
+            low.contains(".mpd?")
     }
 
     fun streamKind(url: String): String {
@@ -111,7 +120,7 @@ object AdBlockEngine {
         return when {
             low.contains(".m3u8") -> "HLS"
             low.contains(".mpd") -> "DASH"
-            low.contains(".webm") -> "WebM"
+            low.contains(".webm") || low.contains("mime=video/webm") || low.contains("mime=video%2fwebm") -> "WebM"
             low.contains(".mkv") -> "MKV"
             low.contains(".mov") -> "MOV"
             else -> "MP4"
