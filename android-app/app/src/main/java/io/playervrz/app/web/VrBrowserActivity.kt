@@ -243,10 +243,17 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     private var dialogGazeSinceMs = 0L
     private var dialogClickedThisHold = false
 
-    // WebXR / WebVR / DeviceOrientation compatibility state
+    // WebXR / WebVR / DeviceOrientation & Direct Site-VR Passthrough state
     @Volatile private var siteXrConsumerActive = false
     @Volatile private var siteXrSessionActive = false
+    @Volatile private var lastXrYawDeg = 0f
+    @Volatile private var lastXrPitchDeg = 0f
     @Volatile private var lastXrRollDeg = 0f
+    @Volatile private var passthroughYawOffset = 0f
+    @Volatile private var passthroughPitchOffset = 0f
+    private val siteVrPassthroughState = mutableStateOf(false)
+    private var enteredPassthroughFromXr = false
+    private var passthroughContainer: FrameLayout? = null
     private var customVideoView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
 
@@ -263,22 +270,33 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     private val drawFrameLoop = object : Runnable {
         override fun run() {
             if (!running) return
-            if (!useOesVirtualDisplay) {
-                captureWebViewBitmap()
+            if (!siteVrPassthroughState.value) {
+                if (!useOesVirtualDisplay) {
+                    captureWebViewBitmap()
+                }
+                updateGazeFuse()
             }
-            updateGazeFuse()
-            if (siteXrConsumerActive || siteXrSessionActive) {
-                val r = renderer
-                if (r != null) {
+            if (siteVrPassthroughState.value || siteXrConsumerActive || siteXrSessionActive) {
+                if (siteVrPassthroughState.value) {
                     WebXrCompatBridge.pushHeadPose(
                         webView,
-                        yawDeg = r.getLookYawDeg(),
-                        pitchDeg = r.getLookPitchDeg(),
+                        yawDeg = lastXrYawDeg - passthroughYawOffset,
+                        pitchDeg = lastXrPitchDeg - passthroughPitchOffset,
                         rollDeg = lastXrRollDeg
                     )
+                } else {
+                    val r = renderer
+                    if (r != null) {
+                        WebXrCompatBridge.pushHeadPose(
+                            webView,
+                            yawDeg = r.getLookYawDeg(),
+                            pitchDeg = r.getLookPitchDeg(),
+                            rollDeg = lastXrRollDeg
+                        )
+                    }
                 }
             }
-            mainHandler.postDelayed(this, if (useOesVirtualDisplay) 32L else 40L)
+            mainHandler.postDelayed(this, if (useOesVirtualDisplay || siteVrPassthroughState.value) 32L else 40L)
         }
     }
 
@@ -390,12 +408,49 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                         modifier = Modifier.fillMaxSize()
                     )
 
-                    // Pure OLED VR Goggles mode (split == true):
+                    // Direct fullscreen Site-VR Passthrough container (used by AstalaVR, DeoVR, WebXR & site-owned VR players!)
+                    val passthroughActive = siteVrPassthroughState.value
+                    AndroidView(
+                        factory = { ctx ->
+                            FrameLayout(ctx).apply {
+                                setBackgroundColor(AndroidColor.BLACK)
+                                visibility = View.GONE
+                                passthroughContainer = this
+                            }
+                        },
+                        update = { container ->
+                            container.visibility = if (passthroughActive) View.VISIBLE else View.GONE
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    if (passthroughActive) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color.Black.copy(alpha = 0.52f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(10.dp)
+                                .clickable { exitSiteVrPassthrough(endSiteXr = true) }
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Voltar ao PlayerVRZ", tint = Color.White, modifier = Modifier.size(14.dp))
+                                Text("PlayerVRZ", color = Color.White.copy(alpha = 0.9f), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+
+                    // Pure OLED VR Goggles mode (split == true && !passthroughActive):
                     // 100% of notifications, popup confirmations, site-VR prompts, scrolling/nav controls,
                     // keyboard, and top "Centralizar" button render INSIDE the 3D OpenGL stereo pass!
-                    // Flat 2D Compose overlays are shown ONLY in non-stereo Magic Window mode (!split).
+                    // Flat 2D Compose overlays are shown ONLY in non-stereo Magic Window mode (!split && !passthroughActive).
 
-                    if (!split) {
+                    if (!split && !passthroughActive) {
                         AnimatedVisibility(
                             visible = hudVisible.value,
                             enter = fadeIn(),
@@ -875,15 +930,65 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
         syncRenderer()
     }
 
+    private fun enterSiteVrPassthrough(notice: String? = null, fromXrSession: Boolean = false) {
+        val wv = webView ?: return
+        val host = passthroughContainer ?: return
+        if (siteVrPassthroughState.value) return
+        passthroughYawOffset = lastXrYawDeg
+        passthroughPitchOffset = lastXrPitchDeg
+        enteredPassthroughFromXr = fromXrSession
+        siteVrPassthroughState.value = true
+        (wv.parent as? FrameLayout)?.removeView(wv)
+        wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        host.visibility = View.VISIBLE
+        host.addView(
+            wv,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        wv.requestFocus()
+        glSurfaceView?.onPause()
+        WebXrCompatBridge.pushStereoSplit(wv, true)
+        if (!notice.isNullOrBlank()) {
+            Toast.makeText(this, notice, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun exitSiteVrPassthrough(endSiteXr: Boolean = true) {
+        if (!siteVrPassthroughState.value) return
+        val wv = webView
+        if (endSiteXr) {
+            WebXrCompatBridge.exitSiteVr(wv)
+        }
+        hideCustomView()
+        siteVrPassthroughState.value = false
+        enteredPassthroughFromXr = false
+        passthroughContainer?.visibility = View.GONE
+        if (wv != null) {
+            (wv.parent as? FrameLayout)?.removeView(wv)
+            val restoreParent = webPresentation?.rootContainer ?: fallbackContainer
+            restoreParent?.addView(wv, FrameLayout.LayoutParams(WEB_W, WEB_H))
+            WebXrCompatBridge.pushStereoSplit(wv, !splitStereoState.value)
+        }
+        glSurfaceView?.onResume()
+        renderer?.resetInitialPose()
+        syncRenderer()
+        renderActiveHud(force = true)
+    }
+
     private fun activateSiteVrMode() {
         val wv = webView ?: return
-        wv.evaluateJavascript("(function(){ return window.__vrzActivateSiteVr ? window.__vrzActivateSiteVr() : 'NONE'; })()") { res ->
-            if (res == null || res.contains("NONE")) {
-                expandSiteVideo(true)
-            } else {
-                showNotice("Modo VR do site ativado")
+        // Give the site's own VR player direct full-screen hardware-accelerated priority!
+        enterSiteVrPassthrough("VR nativo do site ativo", fromXrSession = false)
+        wv.postDelayed({
+            wv.evaluateJavascript("(function(){ return window.__vrzActivateSiteVr ? window.__vrzActivateSiteVr() : 'NONE'; })()") { res ->
+                if (res == null || res.contains("NONE")) {
+                    expandSiteVideo(true)
+                }
             }
-        }
+        }, 120L)
     }
 
     private fun expandSiteVideo(expand: Boolean) {
@@ -1403,11 +1508,13 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                 siteXrSessionActive = active
                 runOnUiThread {
                     if (active) {
-                        showNotice("Modo WebXR do site ativo")
+                        enterSiteVrPassthrough("Modo WebXR do site ativo", fromXrSession = true)
+                    } else if (enteredPassthroughFromXr) {
+                        exitSiteVrPassthrough(endSiteXr = false)
                     } else {
                         showNotice("Modo WebXR do site encerrado")
+                        renderActiveHud(force = true)
                     }
-                    renderActiveHud(force = true)
                 }
             }
 
@@ -1452,9 +1559,14 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                     if (hudMode == BrowserHudMode.VIDEO_CHOICE) {
                         hudMode = BrowserHudMode.DOCK
                     }
-                    view?.evaluateJavascript(WebXrCompatBridge.buildInitScript(!splitStereoState.value), null)
+                    view?.evaluateJavascript(WebXrCompatBridge.buildInitScript(siteVrPassthroughState.value || !splitStereoState.value), null)
                     browserStore.recordVisitedHost(AdBlockEngine.extractHost(url), settingsState.value.privateSession)
-                    renderActiveHud(force = true)
+                    if (AdBlockEngine.isDedicatedVrSite(url)) {
+                        siteVrAvailableState.value = true
+                        enterSiteVrPassthrough("VR nativo do site ativo", fromXrSession = false)
+                    } else {
+                        renderActiveHud(force = true)
+                    }
                 }
             }
 
@@ -1503,6 +1615,10 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return true
                 val scheme = uri.scheme?.lowercase().orEmpty()
+                if (scheme == "deovr" || scheme == "cardboard" || scheme == "vrplayer") {
+                    showNotice("Use o player VR do próprio site (WebXR) ou Player do app")
+                    return true
+                }
                 if (scheme != "http" && scheme != "https") return true
                 val targetUrl = uri.toString()
                 val pageHost = AdBlockEngine.extractHost(urlState.value)
@@ -1588,7 +1704,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                 }
                 customVideoView = view
                 customViewCallback = callback
-                val targetParent = webPresentation?.rootContainer ?: fallbackContainer
+                val targetParent = if (siteVrPassthroughState.value) passthroughContainer else (webPresentation?.rootContainer ?: fallbackContainer)
                 targetParent?.addView(
                     view,
                     FrameLayout.LayoutParams(
@@ -1717,13 +1833,13 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             else -> System.arraycopy(rotMatrix, 0, remappedMatrix, 0, 9)
         }
         SensorManager.getOrientation(remappedMatrix, orientationAngles)
+        val yawDeg = Math.toDegrees(orientationAngles[0].toDouble()).toFloat()
+        val pitchDeg = Math.toDegrees(orientationAngles[1].toDouble()).toFloat()
         val rollDeg = Math.toDegrees(orientationAngles[2].toDouble()).toFloat()
+        lastXrYawDeg = yawDeg
+        lastXrPitchDeg = pitchDeg
         lastXrRollDeg = rollDeg
-        renderer?.setHeadAngles(
-            Math.toDegrees(orientationAngles[0].toDouble()).toFloat(),
-            Math.toDegrees(orientationAngles[1].toDouble()).toFloat(),
-            rollDeg
-        )
+        renderer?.setHeadAngles(yawDeg, pitchDeg, rollDeg)
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -1759,12 +1875,14 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     override fun onResume() {
         super.onResume()
         running = true
-        renderer?.resetInitialPose()
-        renderTopBarIfNeeded(force = true, hovered = false, progress = 0f, now = SystemClock.uptimeMillis())
-        syncRenderer()
-        renderActiveHud(force = true)
+        if (!siteVrPassthroughState.value) {
+            renderer?.resetInitialPose()
+            renderTopBarIfNeeded(force = true, hovered = false, progress = 0f, now = SystemClock.uptimeMillis())
+            syncRenderer()
+            renderActiveHud(force = true)
+            glSurfaceView?.onResume()
+        }
         webView?.onResume()
-        glSurfaceView?.onResume()
         rotationSensor?.let { sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
         mainHandler.post(drawFrameLoop)
     }

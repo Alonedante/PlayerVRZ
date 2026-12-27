@@ -7,11 +7,18 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -149,7 +156,7 @@ import java.util.UUID
  * - Detected HTML5/HLS/DASH/MP4 video bar -> Play in VR / 2D / Download / Copy
  * - One-tap "Ver página em VR" launching VrBrowserActivity on the current page!
  */
-class WebPlayerActivity : ComponentActivity() {
+class WebPlayerActivity : ComponentActivity(), SensorEventListener {
 
     private class BrowserTabHolder(
         val id: String = UUID.randomUUID().toString(),
@@ -199,12 +206,44 @@ class WebPlayerActivity : ComponentActivity() {
     private var webContainer: FrameLayout? = null
     private var clearOnExit = false
 
+    // Lazy sensor head-tracking for site-native VR players (AstalaVR, Eporner VR, WebXR, 360°)
+    private var sensorManager: SensorManager? = null
+    private var rotationSensor: Sensor? = null
+    private val sensorHandler = Handler(Looper.getMainLooper())
+    private val rotMatrix = FloatArray(9)
+    private val remappedMatrix = FloatArray(9)
+    private val orientationAngles = FloatArray(3)
+    @Volatile private var siteXrConsumerActive = false
+    @Volatile private var siteXrSessionActive = false
+    @Volatile private var xrYawDeg = 0f
+    @Volatile private var xrPitchDeg = 0f
+    @Volatile private var xrRollDeg = 0f
+    @Volatile private var xrYawOffset = 0f
+    @Volatile private var xrPitchOffset = 0f
+    @Volatile private var hasXrBasePose = false
+    private var sensorLoopRunning = false
+    private val xrPoseLoop = object : Runnable {
+        override fun run() {
+            if (!sensorLoopRunning || !(siteXrConsumerActive || siteXrSessionActive)) return
+            WebXrCompatBridge.pushHeadPose(
+                currentTab()?.webView,
+                yawDeg = xrYawDeg - xrYawOffset,
+                pitchDeg = xrPitchDeg - xrPitchOffset,
+                rollDeg = xrRollDeg
+            )
+            sensorHandler.postDelayed(this, 32L)
+        }
+    }
+
     @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         browserStore = BrowserStore(this)
         bookmarksState.addAll(browserStore.loadBookmarks())
+        sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        rotationSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+            ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -1109,18 +1148,24 @@ class WebPlayerActivity : ComponentActivity() {
             }
 
             @JavascriptInterface
-            fun onSiteXrConsumerChanged(active: Boolean) = Unit
+            fun onSiteXrConsumerChanged(active: Boolean) {
+                siteXrConsumerActive = active
+                runOnUiThread { syncXrSensorState() }
+            }
 
             @JavascriptInterface
             fun onSiteXrSessionState(active: Boolean, mode: String) {
-                if (active) {
-                    runOnUiThread {
+                siteXrSessionActive = active
+                runOnUiThread {
+                    if (active) {
+                        hasXrBasePose = false
                         Toast.makeText(
                             this@WebPlayerActivity,
-                            "WebXR ativo · Toque em 'Ver página em VR' para head tracking",
+                            "Player VR do site ativo · Mova o celular para olhar",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
+                    syncXrSensorState()
                 }
             }
         }, "PlayerVrzBridge")
@@ -1142,6 +1187,10 @@ class WebPlayerActivity : ComponentActivity() {
                     holder.redirectToastShown = false
                     holder.canGoBack.value = view?.canGoBack() == true
                     holder.canGoForward.value = view?.canGoForward() == true
+                    siteXrConsumerActive = false
+                    siteXrSessionActive = false
+                    hasXrBasePose = false
+                    syncXrSensorState()
                     view?.evaluateJavascript(WebXrCompatBridge.buildInitScript(defaultStereoSplit = true), null)
                     browserStore.recordVisitedHost(AdBlockEngine.extractHost(url), settingsState.value.privateSession)
                 }
@@ -1203,6 +1252,10 @@ class WebPlayerActivity : ComponentActivity() {
                 val scheme = uri.scheme?.lowercase().orEmpty()
                 val targetUrl = uri.toString()
 
+                if (scheme == "deovr" || scheme == "cardboard" || scheme == "vrplayer") {
+                    Toast.makeText(this@WebPlayerActivity, "Use o player VR do próprio site (WebXR) ou Player do app", Toast.LENGTH_SHORT).show()
+                    return true
+                }
                 if (scheme != "http" && scheme != "https") {
                     Toast.makeText(this@WebPlayerActivity, "Esquema externo bloqueado ($scheme)", Toast.LENGTH_SHORT).show()
                     return true
@@ -1435,7 +1488,59 @@ class WebPlayerActivity : ComponentActivity() {
         Toast.makeText(this, "Cookies e cache limpos", Toast.LENGTH_SHORT).show()
     }
 
+    private fun syncXrSensorState() {
+        val want = siteXrConsumerActive || siteXrSessionActive
+        if (want && !sensorLoopRunning) {
+            sensorLoopRunning = true
+            rotationSensor?.let { sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
+            sensorHandler.post(xrPoseLoop)
+        } else if (!want && sensorLoopRunning) {
+            sensorLoopRunning = false
+            sensorHandler.removeCallbacks(xrPoseLoop)
+            rotationSensor?.let { sensorManager?.unregisterListener(this, it) }
+        }
+    }
+
+    override fun onSensorChanged(event: SensorEvent?) {
+        if (event?.sensor == null) return
+        SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
+        val rot = display?.rotation ?: Surface.ROTATION_0
+        when (rot) {
+            Surface.ROTATION_90 -> SensorManager.remapCoordinateSystem(rotMatrix, SensorManager.AXIS_Z, SensorManager.AXIS_MINUS_X, remappedMatrix)
+            Surface.ROTATION_270 -> SensorManager.remapCoordinateSystem(rotMatrix, SensorManager.AXIS_MINUS_Z, SensorManager.AXIS_X, remappedMatrix)
+            else -> System.arraycopy(rotMatrix, 0, remappedMatrix, 0, 9)
+        }
+        SensorManager.getOrientation(remappedMatrix, orientationAngles)
+        xrYawDeg = Math.toDegrees(orientationAngles[0].toDouble()).toFloat()
+        xrPitchDeg = Math.toDegrees(orientationAngles[1].toDouble()).toFloat()
+        xrRollDeg = Math.toDegrees(orientationAngles[2].toDouble()).toFloat()
+        if (!hasXrBasePose) {
+            xrYawOffset = xrYawDeg
+            xrPitchOffset = xrPitchDeg
+            hasXrBasePose = true
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+
+    override fun onResume() {
+        super.onResume()
+        syncXrSensorState()
+    }
+
+    override fun onPause() {
+        if (sensorLoopRunning) {
+            sensorLoopRunning = false
+            sensorHandler.removeCallbacks(xrPoseLoop)
+            rotationSensor?.let { sensorManager?.unregisterListener(this, it) }
+        }
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        sensorLoopRunning = false
+        sensorHandler.removeCallbacks(xrPoseLoop)
+        rotationSensor?.let { sensorManager?.unregisterListener(this, it) }
         if (clearOnExit) wipeAllWebData()
         tabs.forEach { it.webView?.destroy() }
         tabs.clear()

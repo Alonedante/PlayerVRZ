@@ -576,6 +576,17 @@ object WebXrCompatBridge {
     return Promise.resolve();
   };
 
+  window.__vrzExitSiteVr = function() {
+    try {
+      if (currentActiveSession && !currentActiveSession._ended) {
+        currentActiveSession.end().catch(function() {});
+      }
+      if (document.fullscreenElement && document.exitFullscreen) {
+        document.exitFullscreen().catch(function() {});
+      }
+    } catch (e) {}
+  };
+
   window.__vrzTriggerXrSelect = function() {
     if (!currentActiveSession || currentActiveSession._ended) return false;
     var src = currentActiveSession.inputSources[0] || new XRInputSource('none', 'gaze', null);
@@ -788,6 +799,13 @@ object WebXrCompatBridge {
     fun triggerSelect(webView: WebView?) {
         webView?.evaluateJavascript(
             "if(window.__vrzTriggerXrSelect)window.__vrzTriggerXrSelect();",
+            null
+        )
+    }
+
+    fun exitSiteVr(webView: WebView?) {
+        webView?.evaluateJavascript(
+            "if(window.__vrzExitSiteVr)window.__vrzExitSiteVr();",
             null
         )
     }

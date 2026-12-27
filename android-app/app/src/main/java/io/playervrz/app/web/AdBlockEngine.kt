@@ -102,6 +102,24 @@ object AdBlockEngine {
         return false
     }
 
+    private val dedicatedVrHostHints = listOf(
+        "astalavr", "deovr", "sexlikereal", "vrsmash", "vrbangers", "badoinkvr",
+        "wankzvr", "czechvr", "realitylovers", "virtualrealporn", "naughtyamerica",
+        "vrporn", "vrhush", "vrconk", "vrallure", "vr3000", "immersiveweb",
+        "aframe.io", "pannellum.org", "marzipano.net", "webxr"
+    )
+
+    /**
+     * Returns true when a URL belongs to a VR-first platform with its own built-in
+     * WebGL/WebVR/WebXR/SBS player (e.g. AstalaVR, DeoVR, A-Frame, etc.) so the app
+     * can automatically give that player direct full-screen priority with zero conflicts.
+     */
+    fun isDedicatedVrSite(url: String?): Boolean {
+        val host = extractHost(url)
+        if (host.isBlank()) return false
+        return dedicatedVrHostHints.any { host.contains(it) }
+    }
+
     fun isPreRollOrAdStream(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
         return preRollStreamRegex.containsMatchIn(url) || isLikelyAdUrl(url, level = AdBlockLevel.STRICT)
@@ -474,10 +492,28 @@ object AdBlockEngine {
     document.addEventListener('click', notifyEditable, true);
   }
 
-  // 8. Detect site-native VR player button (Cardboard / Enter VR / WebXR / 360) and provide safe activation helpers
+  // 8. Detect dedicated VR sites & site-native VR players (AstalaVR, DeoVR, Video.js VR, A-Frame, Delight VR, Pannellum, Krpano, Cardboard, WebXR)
   var siteVrReported = false;
+  var dedicatedVrHostRe = /astalavr|deovr|sexlikereal|vrsmash|vrbangers|badoinkvr|wankzvr|czechvr|realitylovers|virtualrealporn|vrporn|vrhush|vrconk|vrallure|vr3000|aframe\.io|pannellum|marzipano/i;
+  function hasEmbeddedVrPlayerWidget() {
+    try {
+      if (dedicatedVrHostRe.test(window.location.hostname || '')) return true;
+      if (document.querySelector('a-scene, dl8-video, .vjs-vr, .vr-player, .deovr-player, .pannellum-container, .psv-container, [data-vr-mode], [data-player="vr"], [class*="astalavr" i], a[href^="deovr://"], a[href^="vrplayer://"], canvas[class*="vr" i]')) {
+        return true;
+      }
+      var scripts = document.querySelectorAll('script[src]');
+      for (var i = 0; i < scripts.length; i++) {
+        var s = (scripts[i].getAttribute('src') || '').toLowerCase();
+        if (/videojs-vr|aframe|delight-vr|dl8-video|pannellum|krpano|marzipano|deovr|astalavr/.test(s)) {
+          return true;
+        }
+      }
+    } catch (e) {}
+    return false;
+  }
+
   function findSiteVrButton() {
-    var selectors = '.ytp-vr-button, [data-vr], [data-action*="vr" i], [aria-label*="enter vr" i], [aria-label*="modo vr" i], [aria-label*="cardboard" i], [title*="enter vr" i], [title*="modo vr" i], [title*="cardboard" i], [class*="vr-button" i], [class*="vr-mode" i], [class*="cardboard" i], button, a';
+    var selectors = '.ytp-vr-button, [data-vr], [data-action*="vr" i], [aria-label*="enter vr" i], [aria-label*="modo vr" i], [aria-label*="cardboard" i], [aria-label*="vr mode" i], [title*="enter vr" i], [title*="modo vr" i], [title*="cardboard" i], [title*="360" i], [class*="vr-button" i], [class*="vr-mode" i], [class*="vr-toggle" i], [class*="cardboard" i], [class*="stereoscopic" i], [class*="sbs-mode" i], [class*="headset" i], button, a';
     var nodes = document.querySelectorAll(selectors);
     for (var i = 0; i < nodes.length; i++) {
       var el = nodes[i];
@@ -488,9 +524,10 @@ object AdBlockEngine {
       }
       var r = el.getBoundingClientRect();
       if (r.width < 12 || r.height < 12) continue;
-      var meta = ((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '') + ' ' + (el.className || '') + ' ' + (el.innerText || '')).trim();
+      var clsStr = (typeof el.className === 'string') ? el.className : '';
+      var meta = ((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '') + ' ' + clsStr + ' ' + (el.innerText || '')).trim();
       if (meta.length > 80) continue;
-      if (/\b(enter\s*vr|vr\s*mode|modo\s*vr|cardboard|webxr|assistir\s*em\s*vr|360\s*vr)\b/i.test(meta)) {
+      if (/\b(enter\s*vr|vr\s*mode|modo\s*vr|cardboard|webxr|assistir\s*em\s*vr|360\s*vr|vr\s*player|player\s*vr|deovr|stereoscopic)\b/i.test(meta)) {
         return el;
       }
     }
@@ -505,6 +542,11 @@ object AdBlockEngine {
         siteVrReported = true;
         var label = ((btn.getAttribute('aria-label') || btn.getAttribute('title') || btn.innerText || 'Modo VR do site') + '').trim().slice(0, 40);
         bridge.onSiteVrDetected(label);
+        return;
+      }
+      if (hasEmbeddedVrPlayerWidget()) {
+        siteVrReported = true;
+        bridge.onSiteVrDetected('Player VR nativo do site');
       }
     } catch(e) {}
   }
@@ -515,6 +557,9 @@ object AdBlockEngine {
       if (btn && btn.click) {
         btn.click();
         return 'CLICKED';
+      }
+      if (hasEmbeddedVrPlayerWidget()) {
+        return 'NATIVE_WIDGET';
       }
     } catch(e) {}
     return 'NONE';
@@ -564,8 +609,11 @@ object AdBlockEngine {
   };
 
   function runAll() {
-    hidePromoBanners();
-    killInvisibleOverlays();
+    var nativeVr = hasEmbeddedVrPlayerWidget();
+    if (!nativeVr) {
+      hidePromoBanners();
+      killInvisibleOverlays();
+    }
     scanVideos();
     scanSiteVr();
   }
