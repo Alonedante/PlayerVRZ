@@ -304,15 +304,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                         modifier = Modifier.fillMaxSize()
                     )
 
-                    if (split) {
-                        Box(
-                            Modifier
-                                .align(Alignment.Center)
-                                .width(1.dp)
-                                .fillMaxSize()
-                                .background(Color.White.copy(alpha = 0.22f))
-                        )
-                    }
+                    // Pure OLED black separation between lenses (zero distracting white bar)
 
                     // Compact VR Browser Toolbar
                     AnimatedVisibility(
@@ -864,7 +856,8 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             browserCenterY = PANEL_CENTER_Y,
             browserWidthM = PANEL_WIDTH,
             browserDistanceM = PANEL_DIST,
-            browserCurveDeg = PANEL_CURVE
+            browserCurveDeg = PANEL_CURVE,
+            physicalXdpi = resources.displayMetrics.xdpi
         )
     }
 

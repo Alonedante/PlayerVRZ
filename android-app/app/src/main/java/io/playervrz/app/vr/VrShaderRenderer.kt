@@ -42,7 +42,15 @@ data class VrRenderConfig(
     val browserDistanceM: Float = 4.6f,
     val browserCurveDeg: Float = 28f,
     val gazeProgress: Float = 0f, // 0..1 fuse ring progress
-    val showGazeOnHit: Boolean = false
+    val showGazeOnHit: Boolean = false,
+    val forceShowReticle: Boolean = false,
+    val physicalXdpi: Float = 0f, // real screen DPI for exact 63mm physical IPD centering
+    val hudEnabled: Boolean = false,
+    val hudDistanceM: Float = 4.2f,
+    val hudWidthM: Float = 4.0f,
+    val hudCenterY: Float = -1.78f,
+    val hudCurveDeg: Float = 24f,
+    val hudAlphaTarget: Float = 0f
 )
 
 /**
@@ -68,13 +76,19 @@ class VrShaderRenderer(
                 value.browserDistanceM != field.browserDistanceM ||
                 value.browserCurveDeg != field.browserCurveDeg ||
                 value.browserCenterY != field.browserCenterY
+            val needHud = value.hudDistanceM != field.hudDistanceM ||
+                value.hudWidthM != field.hudWidthM ||
+                value.hudCenterY != field.hudCenterY ||
+                value.hudCurveDeg != field.hudCurveDeg
             val needRoom = value.settings.environment != field.settings.environment
             field = value
             if (needScreen) screenDirty = true
+            if (needHud) hudDirty = true
             if (needRoom) roomDirty = true
         }
 
     @Volatile private var screenDirty = true
+    @Volatile private var hudDirty = true
     @Volatile private var roomDirty = true
 
     @Volatile private var frameAvailable = false
@@ -88,15 +102,26 @@ class VrShaderRenderer(
     private val bitmapLock = Any()
     private var pendingBrowserBitmap: Bitmap? = null
 
+    // Dedicated GL_TEXTURE_2D for 3D curved floating VR control dock
+    private var hudTexId = 0
+    private var hudTexInitialized = false
+    private val hudLock = Any()
+    private var pendingHudBitmap: Bitmap? = null
+    private var hudAlpha = 0f
+
     // Programs
     private var roomProgram = 0
     private var screenProgram = 0
     private var browserProgram = 0
+    private var hudProgram = 0
+    private var haloProgram = 0
     private var lensProgram = 0
     private var reticleProgram = 0
 
     // Meshes
     private var screenMesh: GlMesh? = null
+    private var hudMesh: GlMesh? = null
+    private var haloMesh: GlMesh? = null
     private var roomMesh: GlMesh? = null
     private lateinit var quadBuffer: FloatBuffer
     private lateinit var reticleBuffer: FloatBuffer
@@ -154,6 +179,8 @@ class VrShaderRenderer(
         oesTexId = createOesTexture()
         browserTexId = create2dTexture()
         browserTexInitialized = false
+        hudTexId = create2dTexture()
+        hudTexInitialized = false
         surfaceTexture = SurfaceTexture(oesTexId).apply {
             setOnFrameAvailableListener(this@VrShaderRenderer)
         }
@@ -162,10 +189,23 @@ class VrShaderRenderer(
         roomProgram = linkProgram(ROOM_VS, ROOM_FS)
         screenProgram = linkProgram(SCREEN_VS, SCREEN_FS)
         browserProgram = linkProgram(SCREEN_VS, BROWSER_FS)
+        hudProgram = linkProgram(SCREEN_VS, HUD_FS)
+        haloProgram = linkProgram(SCREEN_VS, HALO_FS)
         lensProgram = linkProgram(LENS_VS, LENS_FS)
         reticleProgram = linkProgram(RETICLE_VS, RETICLE_FS)
 
+        haloMesh = VrRoomGeometry.buildCurvedPanel(
+            distanceM = 7.4f,
+            widthM = 18.0f,
+            aspect = 1.45f,
+            curvatureDeg = 28f,
+            cols = 16,
+            rows = 8,
+            centerY = 0.0f
+        )
+
         screenDirty = true
+        hudDirty = true
         roomDirty = true
     }
 
@@ -256,6 +296,22 @@ class VrShaderRenderer(
             }
         }
 
+        // Upload latest 3D curved floating VR control dock texture
+        synchronized(hudLock) {
+            pendingHudBitmap?.let { bmp ->
+                if (!bmp.isRecycled) {
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, hudTexId)
+                    if (!hudTexInitialized) {
+                        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+                        hudTexInitialized = true
+                    } else {
+                        GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bmp)
+                    }
+                }
+                pendingHudBitmap = null
+            }
+        }
+
         if (screenDirty) {
             screenMesh = if (cfg.browserMode) {
                 VrRoomGeometry.buildCurvedPanel(
@@ -286,10 +342,25 @@ class VrShaderRenderer(
             screenDirty = false
         }
 
+        if (hudDirty) {
+            hudMesh = VrRoomGeometry.buildCurvedPanel(
+                distanceM = cfg.hudDistanceM,
+                widthM = cfg.hudWidthM,
+                aspect = VrFloatingHud.TEX_W.toFloat() / VrFloatingHud.TEX_H.toFloat(),
+                curvatureDeg = cfg.hudCurveDeg,
+                cols = 28,
+                rows = 6,
+                centerY = cfg.hudCenterY
+            )
+            hudDirty = false
+        }
+
         if (roomDirty) {
             roomMesh = VrRoomGeometry.buildRoomMesh(s.environment)
             roomDirty = false
         }
+
+        hudAlpha += (cfg.hudAlphaTarget.coerceIn(0f, 1f) - hudAlpha) * 0.16f
 
         recreateFbosIfNeeded()
         updateSmoothPose(cfg)
@@ -322,7 +393,7 @@ class VrShaderRenderer(
         // Match exact half-screen display aspect so each lens renders with zero stretch or double shift
         val eyeAspect = (viewW * 0.5f) / max(1, viewH).toFloat()
         val fovEye = s.lensFovDeg.toFloat().coerceIn(60f, 105f)
-        val drawGaze = cfg.browserMode || (s.showCrosshair && cfg.screenType != ScreenType.FLAT)
+        val drawGaze = cfg.browserMode || cfg.forceShowReticle || cfg.showGazeOnHit
 
         // Pass 1: Left eye -> fboLeft
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboLeft)
@@ -361,7 +432,7 @@ class VrShaderRenderer(
         val useGyro = s.gyroscopeEnabled && !s.holdFront
         val desiredYaw = (if (useGyro) (targetYawDeg - yawOffsetDeg) else 0f) + touchYawDeg
         val desiredPitch = ((if (useGyro) targetPitchDeg else 0f) + touchPitchDeg).coerceIn(-82f, 82f)
-        val desiredRoll = if (useGyro && !cfg.browserMode && cfg.screenType != ScreenType.FLAT) targetRollDeg.coerceIn(-25f, 25f) else 0f
+        val desiredRoll = if (useGyro) targetRollDeg.coerceIn(-45f, 45f) else 0f
 
         val predFactor = (s.posePredictionMs / 120f).coerceIn(0f, 0.5f)
         val dy = angleDelta(targetYawDeg, prevTargetYaw) * predFactor
@@ -429,6 +500,39 @@ class VrShaderRenderer(
             GLES20.glClear(GLES20.GL_DEPTH_BUFFER_BIT)
         }
 
+        // 1b. Soft ambient backlit halo effect when a glow background preset is active (e.g. Aurora, Âmbar, Brilho Branco)
+        val glowCol = s.backgroundPreset.glowColorLong.toInt()
+        val glowAlpha = Color.alpha(glowCol) / 255f
+        val halo = haloMesh
+        if (showRoom && s.environment == VrEnvironment.NONE && glowAlpha > 0.01f && halo != null) {
+            GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glUseProgram(haloProgram)
+            GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(haloProgram, "uMvp"), 1, false, mvpMatrix, 0)
+            GLES20.glUniform4f(
+                GLES20.glGetUniformLocation(haloProgram, "uGlow"),
+                Color.red(glowCol) / 255f,
+                Color.green(glowCol) / 255f,
+                Color.blue(glowCol) / 255f,
+                glowAlpha
+            )
+            val hp = GLES20.glGetAttribLocation(haloProgram, "aPos")
+            val huv = GLES20.glGetAttribLocation(haloProgram, "aUv")
+            halo.positions.position(0)
+            halo.uvs?.position(0)
+            GLES20.glEnableVertexAttribArray(hp)
+            GLES20.glEnableVertexAttribArray(huv)
+            GLES20.glVertexAttribPointer(hp, 3, GLES20.GL_FLOAT, false, 0, halo.positions)
+            GLES20.glVertexAttribPointer(huv, 2, GLES20.GL_FLOAT, false, 0, halo.uvs)
+            halo.indices.position(0)
+            GLES20.glDrawElements(GLES20.GL_TRIANGLES, halo.indexCount, GLES20.GL_UNSIGNED_SHORT, halo.indices)
+            GLES20.glDisableVertexAttribArray(hp)
+            GLES20.glDisableVertexAttribArray(huv)
+            GLES20.glDisable(GLES20.GL_BLEND)
+            GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+        }
+
         // 2. 3D Video / Live Browser Screen
         val mesh = screenMesh ?: return
         val useBrowserBitmap = cfg.browserMode && !cfg.useOesForBrowser
@@ -472,6 +576,34 @@ class VrShaderRenderer(
         GLES20.glDrawElements(GLES20.GL_TRIANGLES, mesh.indexCount, GLES20.GL_UNSIGNED_SHORT, mesh.indices)
         GLES20.glDisableVertexAttribArray(aPos)
         GLES20.glDisableVertexAttribArray(aUv)
+
+        // 2b. 3D Curved Floating VR Control Deck (rendered INSIDE stereo scene so both eyes fuse perfectly!)
+        val hMesh = hudMesh
+        if (cfg.hudEnabled && hudTexInitialized && hudAlpha > 0.02f && hMesh != null) {
+            GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glUseProgram(hudProgram)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, hudTexId)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(hudProgram, "uTex"), 0)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(hudProgram, "uAlpha"), hudAlpha.coerceIn(0f, 1f))
+            GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(hudProgram, "uMvp"), 1, false, mvpMatrix, 0)
+            val hp = GLES20.glGetAttribLocation(hudProgram, "aPos")
+            val huv = GLES20.glGetAttribLocation(hudProgram, "aUv")
+            hMesh.positions.position(0)
+            hMesh.uvs?.position(0)
+            GLES20.glEnableVertexAttribArray(hp)
+            GLES20.glEnableVertexAttribArray(huv)
+            GLES20.glVertexAttribPointer(hp, 3, GLES20.GL_FLOAT, false, 0, hMesh.positions)
+            GLES20.glVertexAttribPointer(huv, 2, GLES20.GL_FLOAT, false, 0, hMesh.uvs)
+            hMesh.indices.position(0)
+            GLES20.glDrawElements(GLES20.GL_TRIANGLES, hMesh.indexCount, GLES20.GL_UNSIGNED_SHORT, hMesh.indices)
+            GLES20.glDisableVertexAttribArray(hp)
+            GLES20.glDisableVertexAttribArray(huv)
+            GLES20.glDisable(GLES20.GL_BLEND)
+            GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+        }
 
         // 3. Gaze Reticle / Fuse Progress Ring (drawn centered in camera space)
         if (drawReticle) {
@@ -524,8 +656,17 @@ class VrShaderRenderer(
         GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uChroma"), s.chromaticAberration / 1000f)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uEyeScale"), (s.eyeScalePercent / 100f).coerceIn(0.75f, 1.0f))
         GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uEyeWindow"), (s.eyeWindowPercent / 100f).coerceIn(0.85f, 1.0f))
-        val shiftSign = if (leftEyePass) -1f else 1f
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uEyeShift"), shiftSign * (s.eyeShiftPercent / 100f).coerceIn(-0.08f, 0.08f))
+        val halfWmm = if (cfg.physicalXdpi >= 120f) ((viewW * 0.5f) / cfg.physicalXdpi) * 25.4f else 0f
+        val autoShift = if (halfWmm in 57.5f..95f) {
+            val targetHalfIpdMm = (s.lensSpacingMm * 0.5f).coerceIn(26f, 36f)
+            ((halfWmm * 0.5f - targetHalfIpdMm) / halfWmm).coerceIn(-0.04f, 0.14f)
+        } else {
+            0.065f
+        }
+        val manualShift = (s.eyeShiftPercent / 100f).coerceIn(-0.06f, 0.06f)
+        // Positive uEyeShift moves centered=(vUv-(0.5+uEyeShift)) right -> pulls left eye inward to real 63mm IPD!
+        val shiftSign = if (leftEyePass) 1f else -1f
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uEyeShift"), shiftSign * (autoShift + manualShift).coerceIn(-0.06f, 0.16f))
         GLES20.glUniform1i(GLES20.glGetUniformLocation(lensProgram, "uSoftEdge"), if (s.lensSoftEdge) 1 else 0)
 
         val aPos = GLES20.glGetAttribLocation(lensProgram, "aPos")
@@ -584,6 +725,12 @@ class VrShaderRenderer(
     fun submitBrowserFrame(bitmap: Bitmap) {
         synchronized(bitmapLock) {
             pendingBrowserBitmap = bitmap
+        }
+    }
+
+    fun submitHudBitmap(bitmap: Bitmap) {
+        synchronized(hudLock) {
+            pendingHudBitmap = bitmap
         }
     }
 
@@ -696,6 +843,30 @@ class VrShaderRenderer(
             void main() {
                 // Flip V for Android Bitmap top-down coordinates
                 gl_FragColor = texture2D(uTex, vec2(vUv.x, 1.0 - vUv.y));
+            }
+        """
+
+        private const val HUD_FS = """
+            precision mediump float;
+            uniform sampler2D uTex;
+            uniform float uAlpha;
+            varying vec2 vUv;
+            void main() {
+                vec4 col = texture2D(uTex, vec2(vUv.x, 1.0 - vUv.y));
+                gl_FragColor = vec4(col.rgb, col.a * uAlpha);
+            }
+        """
+
+        private const val HALO_FS = """
+            precision mediump float;
+            uniform vec4 uGlow;
+            varying vec2 vUv;
+            void main() {
+                vec2 p = (vUv - 0.5) * 2.0;
+                float d = length(vec2(p.x * 0.92, p.y * 1.15));
+                float falloff = smoothstep(1.05, 0.08, d);
+                float a = falloff * falloff * uGlow.a;
+                gl_FragColor = vec4(uGlow.rgb, a);
             }
         """
 
@@ -835,7 +1006,7 @@ class VrShaderRenderer(
 
                 vec2 centered = (vUv - vec2(0.5 + uEyeShift, 0.5)) * 2.0 / max(0.7, uEyeScale);
                 float radius = length(centered);
-                if (radius > uEyeWindow * 1.15) {
+                if (radius > uEyeWindow * 1.22) {
                     gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
                     return;
                 }

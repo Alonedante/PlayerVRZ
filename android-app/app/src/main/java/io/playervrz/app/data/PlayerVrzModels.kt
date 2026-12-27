@@ -56,11 +56,21 @@ enum class VrEnvironment(val key: String, val label: String) {
     AMBIENT("ambient", "Ambiente Suave")
 }
 
-enum class BackgroundPreset(val hex: String, val label: String, val colorLong: Long) {
-    BLACK("#000000", "Preto OLED", 0xFF000000),
-    DARK_GREY("#121212", "Cinza Escuro", 0xFF121212),
-    MIDNIGHT_BLUE("#030A18", "Azul Meia-Noite", 0xFF030A18),
-    DEEP_RED("#160306", "Vermelho Profundo", 0xFF160306)
+enum class BackgroundPreset(
+    val hex: String,
+    val label: String,
+    val colorLong: Long,
+    val glowColorLong: Long = 0x00000000
+) {
+    BLACK("#000000", "Preto OLED", 0xFF000000, 0x00000000),
+    DARK_GREY("#121212", "Cinza Escuro", 0xFF121212, 0x00000000),
+    SOFT_GREY("#2E323C", "Cinza Claro", 0xFF2E323C, 0x33667799),
+    WARM_WHITE("#E8E5DF", "Branco Suave", 0xFFE8E5DF, 0x44FFFFFF),
+    MIDNIGHT_BLUE("#061229", "Azul Noite", 0xFF061229, 0x442255AA),
+    DEEP_RED("#22060B", "Vinho Suave", 0xFF22060B, 0x44AA2233),
+    AURORA_GLOW("#050B18", "Efeito Aurora", 0xFF050B18, 0x883882F6),
+    EMBER_GLOW("#120804", "Efeito Âmbar", 0xFF120804, 0x88F97316),
+    WHITE_HALO("#0B0D12", "Brilho Branco", 0xFF0B0D12, 0x77E2E8F0)
 }
 
 enum class FilmLight(val key: String, val label: String, val strength: Float) {
