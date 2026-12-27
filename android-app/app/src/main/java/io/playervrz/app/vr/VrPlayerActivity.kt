@@ -132,6 +132,7 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
     private var streamUserAgent: String? = null
     private var streamHeaders: Map<String, String> = emptyMap()
     private var sourcePageUrl: String? = null
+    private var initialForceHls = false
     private var retriedWithoutReferer = false
     private var retriedForceHls = false
 
@@ -142,7 +143,7 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
     private val eyeSwapState = mutableStateOf(false)
     private val splitStereoState = mutableStateOf(true)
     private val anaglyphState = mutableStateOf(false)
-    private val envState = mutableStateOf(VrEnvironment.CINEMA)
+    private val envState = mutableStateOf(VrEnvironment.NONE)
     private val videoAspectState = mutableFloatStateOf(16f / 9f)
     private val isPlayingState = mutableStateOf(false)
     private val isBufferingState = mutableStateOf(true)
@@ -176,6 +177,8 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
         @Suppress("UNCHECKED_CAST", "DEPRECATION")
         val rawHeaders = intent.getSerializableExtra(EXTRA_HEADERS) as? HashMap<String, String>
         streamHeaders = rawHeaders ?: emptyMap()
+        initialForceHls = intent.getBooleanExtra(EXTRA_FORCE_HLS, false)
+        retriedForceHls = initialForceHls
         val extraScreen = intent.getStringExtra(EXTRA_SCREEN)
         val extraStereo = intent.getStringExtra(EXTRA_STEREO)
         splitStereoState.value = intent.getBooleanExtra(EXTRA_SPLIT, true)
@@ -292,14 +295,14 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                         modifier = Modifier.fillMaxSize()
                     )
 
-                    // Center divider line when Cardboard SBS lenses are active
+                    // Subtle center divider line when Cardboard SBS lenses are active
                     if (split) {
                         Box(
                             Modifier
                                 .align(Alignment.Center)
                                 .width(1.dp)
                                 .fillMaxSize()
-                                .background(Color.White.copy(alpha = 0.22f))
+                                .background(Color.White.copy(alpha = 0.08f))
                         )
                     }
 
@@ -351,9 +354,9 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Button(onClick = {
                                             retriedWithoutReferer = false
-                                            retriedForceHls = false
+                                            retriedForceHls = initialForceHls
                                             playerErrorState.value = null
-                                            reloadMedia(stripOriginReferer = false, forceHls = false)
+                                            reloadMedia(stripOriginReferer = false, forceHls = initialForceHls)
                                         }) { Text("Tentar", fontSize = if (split) 10.sp else 12.sp) }
                                         OutlinedButton(onClick = {
                                             val fallbackUrl = sourcePageUrl?.takeIf { it.startsWith("http") } ?: mediaUri
@@ -491,6 +494,15 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                                                     item {
                                                         QuickCycleChip("Centro") { vrRenderer.recenter() }
                                                     }
+                                                    item {
+                                                        val roomLabel = if (env == VrEnvironment.NONE) "OLED" else env.label
+                                                        QuickCycleChip(roomLabel) {
+                                                            val rooms = VrEnvironment.entries
+                                                            val next = rooms[(rooms.indexOf(env) + 1) % rooms.size]
+                                                            envState.value = next
+                                                            syncRendererConfig()
+                                                        }
+                                                    }
                                                     items(listOf(ScreenType.FLAT, ScreenType.DOME_180, ScreenType.DOME_220, ScreenType.SPHERE_360)) { mode ->
                                                         FilterChip(
                                                             selected = screen == mode,
@@ -580,7 +592,8 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                                                     referer = streamReferer,
                                                     userAgent = streamUserAgent,
                                                     headers = streamHeaders,
-                                                    sourcePageUrl = sourcePageUrl
+                                                    sourcePageUrl = sourcePageUrl,
+                                                    forceHls = initialForceHls
                                                 )
                                             )
                                             finish()
@@ -758,7 +771,7 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                     if (isHttp && !retriedWithoutReferer) {
                         retriedWithoutReferer = true
                         isBufferingState.value = true
-                        reloadMedia(stripOriginReferer = true, forceHls = false)
+                        reloadMedia(stripOriginReferer = true, forceHls = initialForceHls)
                         return
                     }
                     if (isHttp && !retriedForceHls) {
@@ -786,7 +799,7 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
             playWhenReady = true
         }
         player = exo
-        reloadMedia(stripOriginReferer = false, forceHls = false)
+        reloadMedia(stripOriginReferer = false, forceHls = initialForceHls)
     }
 
     private fun reloadMedia(stripOriginReferer: Boolean, forceHls: Boolean) {
@@ -982,6 +995,7 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
         private const val EXTRA_USER_AGENT = "vr_user_agent"
         private const val EXTRA_HEADERS = "vr_headers"
         private const val EXTRA_SOURCE_PAGE = "vr_source_page"
+        const val EXTRA_FORCE_HLS = "vr_force_hls"
 
         fun createIntent(
             context: Context,
@@ -994,7 +1008,8 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
             referer: String? = null,
             userAgent: String? = null,
             headers: Map<String, String> = emptyMap(),
-            sourcePageUrl: String? = null
+            sourcePageUrl: String? = null,
+            forceHls: Boolean = false
         ): Intent = Intent(context, VrPlayerActivity::class.java).apply {
             putExtra(EXTRA_URI, uri)
             putExtra(EXTRA_TITLE, title)
@@ -1006,6 +1021,7 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
             userAgent?.let { putExtra(EXTRA_USER_AGENT, it) }
             if (headers.isNotEmpty()) putExtra(EXTRA_HEADERS, HashMap(headers))
             sourcePageUrl?.let { putExtra(EXTRA_SOURCE_PAGE, it) }
+            putExtra(EXTRA_FORCE_HLS, forceHls)
         }
     }
 }

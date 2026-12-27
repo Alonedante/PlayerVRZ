@@ -72,6 +72,7 @@ class RegularPlayerActivity : ComponentActivity() {
     private var streamUserAgent: String? = null
     private var streamHeaders: Map<String, String> = emptyMap()
     private var sourcePageUrl: String? = null
+    private var initialForceHls = false
     private var retriedWithoutReferer = false
     private var retriedForceHls = false
     private var errorText by mutableStateOf<String?>(null)
@@ -91,6 +92,8 @@ class RegularPlayerActivity : ComponentActivity() {
         @Suppress("UNCHECKED_CAST", "DEPRECATION")
         val rawHeaders = intent.getSerializableExtra(EXTRA_HEADERS) as? HashMap<String, String>
         streamHeaders = rawHeaders ?: emptyMap()
+        initialForceHls = intent.getBooleanExtra(EXTRA_FORCE_HLS, false)
+        retriedForceHls = initialForceHls
 
         player = ExoPlayer.Builder(this).build().apply {
             addListener(object : Player.Listener {
@@ -102,7 +105,7 @@ class RegularPlayerActivity : ComponentActivity() {
                     val isHttp = mediaUri.startsWith("http://") || mediaUri.startsWith("https://")
                     if (isHttp && !retriedWithoutReferer) {
                         retriedWithoutReferer = true
-                        loadSource(stripOriginReferer = true, forceHls = false, seekMs = currentPosition.coerceAtLeast(0L))
+                        loadSource(stripOriginReferer = true, forceHls = initialForceHls, seekMs = currentPosition.coerceAtLeast(0L))
                         return
                     }
                     if (isHttp && !retriedForceHls) {
@@ -115,7 +118,7 @@ class RegularPlayerActivity : ComponentActivity() {
             })
         }
         if (mediaUri.isNotBlank()) {
-            loadSource(stripOriginReferer = false, forceHls = false, seekMs = startPos)
+            loadSource(stripOriginReferer = false, forceHls = initialForceHls, seekMs = startPos)
         }
 
         lifecycleScope.launch {
@@ -167,7 +170,8 @@ class RegularPlayerActivity : ComponentActivity() {
                                             referer = streamReferer,
                                             userAgent = streamUserAgent,
                                             headers = streamHeaders,
-                                            sourcePageUrl = sourcePageUrl
+                                            sourcePageUrl = sourcePageUrl,
+                                            forceHls = initialForceHls
                                         )
                                     )
                                     finish()
@@ -195,9 +199,9 @@ class RegularPlayerActivity : ComponentActivity() {
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Button(onClick = {
                                         retriedWithoutReferer = false
-                                        retriedForceHls = false
+                                        retriedForceHls = initialForceHls
                                         errorText = null
-                                        loadSource(stripOriginReferer = false, forceHls = false, seekMs = 0L)
+                                        loadSource(stripOriginReferer = false, forceHls = initialForceHls, seekMs = 0L)
                                     }) { Text("Tentar novamente", fontSize = 12.sp) }
                                     OutlinedButton(onClick = {
                                         val fallback = sourcePageUrl?.takeIf { it.startsWith("http") } ?: mediaUri
@@ -277,6 +281,7 @@ class RegularPlayerActivity : ComponentActivity() {
         const val EXTRA_USER_AGENT = "extra_user_agent"
         const val EXTRA_HEADERS = "extra_headers"
         const val EXTRA_SOURCE_PAGE = "extra_source_page"
+        const val EXTRA_FORCE_HLS = "extra_force_hls"
 
         fun createIntent(
             context: Context,
@@ -286,7 +291,8 @@ class RegularPlayerActivity : ComponentActivity() {
             referer: String? = null,
             userAgent: String? = null,
             headers: Map<String, String> = emptyMap(),
-            sourcePageUrl: String? = null
+            sourcePageUrl: String? = null,
+            forceHls: Boolean = false
         ): Intent = Intent(context, RegularPlayerActivity::class.java).apply {
             putExtra(EXTRA_URI, uri)
             putExtra(EXTRA_TITLE, title)
@@ -295,6 +301,7 @@ class RegularPlayerActivity : ComponentActivity() {
             userAgent?.let { putExtra(EXTRA_USER_AGENT, it) }
             if (headers.isNotEmpty()) putExtra(EXTRA_HEADERS, HashMap(headers))
             sourcePageUrl?.let { putExtra(EXTRA_SOURCE_PAGE, it) }
+            putExtra(EXTRA_FORCE_HLS, forceHls)
         }
     }
 }

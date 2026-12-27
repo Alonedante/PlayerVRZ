@@ -43,7 +43,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -183,6 +185,8 @@ class WebPlayerActivity : ComponentActivity() {
     private val showShieldSheet = mutableStateOf(false)
     private val showTabsSheet = mutableStateOf(false)
     private val showStreamsSheet = mutableStateOf(false)
+    private val selectedStreamForChoice = mutableStateOf<DetectedStream?>(null)
+    private val mediaBannerDismissed = mutableStateOf(false)
     private val showBookmarksSheet = mutableStateOf(false)
     private val showMenu = mutableStateOf(false)
     private val showFindBar = mutableStateOf(false)
@@ -249,35 +253,57 @@ class WebPlayerActivity : ComponentActivity() {
             val isBookmarked = bookmarksState.any { it.url == activeUrl }
 
             PlayerVrzTheme(privateSession = s.privateSession) {
-                Box(Modifier.fillMaxSize().background(Color(0xFF0F1218))) {
+                Box(Modifier.fillMaxSize().background(Color.Black)) {
                     Column(Modifier.fillMaxSize()) {
-                        // Top Navigation & Address Bar
-                        Surface(color = VrzSurface, border = BorderStroke(1.dp, VrzOutline), modifier = Modifier.fillMaxWidth()) {
+                        // Clean OLED Top Bar matching reference browser (← → [🔒 host] ↻ ⋮)
+                        Surface(color = Color(0xFF06070A), modifier = Modifier.fillMaxWidth()) {
                             Column {
                                 Row(
                                     Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    IconButton(onClick = { finish() }, modifier = Modifier.size(36.dp)) {
-                                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Sair", tint = VrzText, modifier = Modifier.size(20.dp))
+                                    IconButton(
+                                        onClick = {
+                                            if (tab?.canGoBack?.value == true) {
+                                                tab.webView?.goBack()
+                                            } else {
+                                                finish()
+                                            }
+                                        },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Voltar", tint = Color.White, modifier = Modifier.size(20.dp))
+                                    }
+
+                                    IconButton(
+                                        enabled = tab?.canGoForward?.value == true,
+                                        onClick = { tab?.webView?.goForward() },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Rounded.ArrowForward,
+                                            contentDescription = "Avançar",
+                                            tint = if (tab?.canGoForward?.value == true) Color.White else VrzTextDim.copy(alpha = 0.35f),
+                                            modifier = Modifier.size(20.dp)
+                                        )
                                     }
 
                                     // Address / Search Field
                                     Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = VrzSurface2,
-                                        border = BorderStroke(1.dp, if (urlBarFocused.value) accent else VrzOutline),
-                                        modifier = Modifier.weight(1f).height(38.dp)
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = Color(0xFF12161F),
+                                        border = BorderStroke(1.dp, if (urlBarFocused.value) accent else Color(0xFF1E2432)),
+                                        modifier = Modifier.weight(1f).height(36.dp).padding(horizontal = 4.dp)
                                     ) {
                                         Row(
-                                            Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                                            Modifier.fillMaxSize().padding(horizontal = 10.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Icon(
                                                 if (isHttps) Icons.Rounded.Lock else Icons.Rounded.WarningAmber,
                                                 contentDescription = null,
                                                 tint = if (isHttps) VrzGreen else VrzDanger,
-                                                modifier = Modifier.size(14.dp)
+                                                modifier = Modifier.size(13.dp)
                                             )
                                             Spacer(Modifier.width(6.dp))
                                             BasicTextField(
@@ -288,7 +314,7 @@ class WebPlayerActivity : ComponentActivity() {
                                                 },
                                                 singleLine = true,
                                                 cursorBrush = SolidColor(accent),
-                                                textStyle = TextStyle(color = VrzText, fontSize = 13.sp),
+                                                textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
                                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                                                 keyboardActions = KeyboardActions(onGo = {
                                                     navigateInput(urlBarText.value)
@@ -305,7 +331,7 @@ class WebPlayerActivity : ComponentActivity() {
                                             if (urlBarFocused.value) {
                                                 IconButton(
                                                     onClick = { urlBarText.value = "" },
-                                                    modifier = Modifier.size(24.dp)
+                                                    modifier = Modifier.size(22.dp)
                                                 ) {
                                                     Icon(Icons.Rounded.Close, contentDescription = "Limpar", tint = VrzTextDim, modifier = Modifier.size(14.dp))
                                                 }
@@ -313,42 +339,162 @@ class WebPlayerActivity : ComponentActivity() {
                                         }
                                     }
 
-                                    // AdBlock Shield Button with live blocked counter
-                                    Box(
-                                        Modifier
-                                            .clickable { showShieldSheet.value = true }
-                                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                                        contentAlignment = Alignment.Center
+                                    IconButton(
+                                        onClick = { tab?.webView?.reload() },
+                                        modifier = Modifier.size(34.dp)
                                     ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(
-                                                Icons.Rounded.Shield,
-                                                contentDescription = "Bloqueador",
-                                                tint = when {
-                                                    sitePaused || s.adBlockLevel == AdBlockLevel.OFF -> VrzTextDim
-                                                    blockedCount > 0 -> VrzGreen
-                                                    else -> accent
-                                                },
-                                                modifier = Modifier.size(20.dp)
+                                        Icon(Icons.Rounded.Refresh, contentDescription = "Recarregar", tint = Color.White, modifier = Modifier.size(20.dp))
+                                    }
+
+                                    Box {
+                                        IconButton(onClick = { showMenu.value = true }, modifier = Modifier.size(34.dp)) {
+                                            Icon(Icons.Rounded.MoreVert, contentDescription = "Menu", tint = Color.White, modifier = Modifier.size(20.dp))
+                                        }
+                                        DropdownMenu(expanded = showMenu.value, onDismissRequest = { showMenu.value = false }) {
+                                            DropdownMenuItem(
+                                                text = { Text("Ver página em VR") },
+                                                leadingIcon = { Icon(Icons.Rounded.ViewInAr, contentDescription = null, tint = accent) },
+                                                onClick = { showMenu.value = false; openCurrentInVrBrowser() }
                                             )
-                                            if (blockedCount > 0) {
+                                            DropdownMenuItem(
+                                                text = { Text(if (blockedCount > 0) "Escudo Anti-Anúncios ($blockedCount)" else "Escudo Anti-Anúncios") },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Rounded.Shield,
+                                                        contentDescription = null,
+                                                        tint = if (sitePaused || s.adBlockLevel == AdBlockLevel.OFF) VrzTextDim else VrzGreen
+                                                    )
+                                                },
+                                                onClick = { showMenu.value = false; showShieldSheet.value = true }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Início") },
+                                                leadingIcon = { Icon(Icons.Rounded.Home, contentDescription = null) },
+                                                onClick = {
+                                                    showMenu.value = false
+                                                    navigateInput(s.browserHomepage.ifBlank { "https://duckduckgo.com" })
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(if (isBookmarked) "Remover favorito" else "Favoritar página") },
+                                                leadingIcon = { Icon(if (isBookmarked) Icons.Rounded.BookmarkRemove else Icons.Rounded.BookmarkAdd, contentDescription = null) },
+                                                onClick = {
+                                                    showMenu.value = false
+                                                    if (isBookmarked) {
+                                                        browserStore.removeBookmark(activeUrl)
+                                                        Toast.makeText(this@WebPlayerActivity, "Favorito removido", Toast.LENGTH_SHORT).show()
+                                                    } else if (browserStore.addBookmark(tab?.title?.value.orEmpty(), activeUrl, s.privateSession)) {
+                                                        Toast.makeText(this@WebPlayerActivity, "Favorito salvo", Toast.LENGTH_SHORT).show()
+                                                    } else {
+                                                        Toast.makeText(this@WebPlayerActivity, "Não salvo em sessão privada", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                    bookmarksState.clear(); bookmarksState.addAll(browserStore.loadBookmarks())
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Favoritos") },
+                                                leadingIcon = { Icon(Icons.Rounded.Bookmarks, contentDescription = null) },
+                                                onClick = { showMenu.value = false; showBookmarksSheet.value = true }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Buscar na página") },
+                                                leadingIcon = { Icon(Icons.Rounded.FindInPage, contentDescription = null) },
+                                                onClick = { showMenu.value = false; showFindBar.value = true }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(if (desktopModeState.value) "Modo mobile" else "Site para computador") },
+                                                leadingIcon = { Icon(Icons.Rounded.DesktopWindows, contentDescription = null) },
+                                                onClick = {
+                                                    showMenu.value = false
+                                                    desktopModeState.value = !desktopModeState.value
+                                                    applySettingsToAllTabs()
+                                                    tab?.webView?.reload()
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(if (darkenModeState.value) "Desativar tema escuro" else "Escurecer páginas") },
+                                                leadingIcon = { Icon(Icons.Rounded.Security, contentDescription = null) },
+                                                onClick = {
+                                                    showMenu.value = false
+                                                    darkenModeState.value = !darkenModeState.value
+                                                    tab?.webView?.reload()
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Dados de sites e exceções") },
+                                                leadingIcon = { Icon(Icons.Rounded.Shield, contentDescription = null) },
+                                                onClick = {
+                                                    showMenu.value = false
+                                                    startActivity(Intent(this@WebPlayerActivity, BrowserDataActivity::class.java))
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Limpar cookies e cache") },
+                                                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
+                                                onClick = { showMenu.value = false; wipeAllWebData() }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Sleek horizontal pill tab strip (matches reference browser)
+                                LazyRow(
+                                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    itemsIndexed(tabs) { idx, holder ->
+                                        val isActive = idx == activeTabIndex.intValue
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = if (isActive) Color(0xFF1A2540) else Color(0xFF0E121B),
+                                            border = BorderStroke(1.dp, if (isActive) Color(0xFF42599A) else Color(0xFF1C2230)),
+                                            modifier = Modifier.clickable {
+                                                activeTabIndex.intValue = idx
+                                                attachActiveWebView()
+                                            }
+                                        ) {
+                                            Row(
+                                                Modifier.padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
                                                 Text(
-                                                    "$blockedCount",
-                                                    color = VrzGreen,
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.padding(start = 2.dp)
+                                                    holder.title.value.ifBlank { "Nova aba" },
+                                                    color = if (isActive) Color.White else VrzTextDim,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.width(120.dp)
+                                                )
+                                                Icon(
+                                                    Icons.Rounded.Close,
+                                                    contentDescription = "Fechar aba",
+                                                    tint = if (isActive) Color.White.copy(alpha = 0.8f) else VrzTextDim.copy(alpha = 0.6f),
+                                                    modifier = Modifier
+                                                        .size(14.dp)
+                                                        .clickable { closeTab(idx) }
                                                 )
                                             }
                                         }
                                     }
-
-                                    // Direct VR Browser Toggle ("Ver página em VR")
-                                    IconButton(
-                                        onClick = { openCurrentInVrBrowser() },
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.ViewInAr, contentDescription = "Ver página em VR", tint = accent, modifier = Modifier.size(22.dp))
+                                    item {
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = Color(0xFF0E121B),
+                                            border = BorderStroke(1.dp, Color(0xFF1C2230)),
+                                            modifier = Modifier.clickable {
+                                                createAndActivateTab(s.browserHomepage.ifBlank { "https://duckduckgo.com" })
+                                            }
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Add,
+                                                contentDescription = "Nova aba",
+                                                tint = Color.White,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp).size(15.dp)
+                                            )
+                                        }
                                     }
                                 }
 
@@ -390,8 +536,59 @@ class WebPlayerActivity : ComponentActivity() {
                             }
                         }
 
-                        // WebView Container
-                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                        // Floating Detected Media Banner (matches reference "Reproduzir mídia detectada")
+                        AnimatedVisibility(visible = streamCount > 0 && !mediaBannerDismissed.value) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(Color.Black)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = Color(0xFF1E2952),
+                                    border = BorderStroke(1.dp, Color(0xFF394D8F)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { showStreamsSheet.value = true }
+                                ) {
+                                    Row(
+                                        Modifier.padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            if (streamCount > 1) "Reproduzir mídia detectada ($streamCount)" else "Reproduzir mídia detectada",
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(
+                                            onClick = {
+                                                val first = tab?.detectedStreams?.firstOrNull()
+                                                if (first != null) {
+                                                    pendingDownloadState.value = first.url to "${first.label}.${first.kind.lowercase()}"
+                                                }
+                                            },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Download, contentDescription = "Baixar", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(17.dp))
+                                        }
+                                        IconButton(
+                                            onClick = { mediaBannerDismissed.value = true },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "Fechar aviso", tint = Color.White.copy(alpha = 0.75f), modifier = Modifier.size(17.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // WebView Container (full remaining OLED height — no bulky bottom toolbar!)
+                        Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black)) {
                             AndroidView(
                                 factory = { ctx ->
                                     FrameLayout(ctx).also {
@@ -401,140 +598,6 @@ class WebPlayerActivity : ComponentActivity() {
                                 },
                                 modifier = Modifier.fillMaxSize()
                             )
-                        }
-
-                        // Detected Video Stream Bar ("Vídeos nesta página (N) ›")
-                        AnimatedVisibility(visible = streamCount > 0) {
-                            Surface(
-                                color = accent.copy(alpha = 0.16f),
-                                border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { showStreamsSheet.value = true }
-                            ) {
-                                Row(
-                                    Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
-                                        Text("Vídeos nesta página ($streamCount)", color = VrzText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                    Text("Abrir em VR ›", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-
-                        // Bottom Browser Toolbar
-                        Surface(color = VrzSurface, border = BorderStroke(1.dp, VrzOutline), modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceAround,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                IconButton(
-                                    enabled = tab?.canGoBack?.value == true,
-                                    onClick = { tab?.webView?.goBack() }
-                                ) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Voltar", tint = if (tab?.canGoBack?.value == true) VrzText else VrzTextDim.copy(alpha = 0.4f)) }
-
-                                IconButton(
-                                    enabled = tab?.canGoForward?.value == true,
-                                    onClick = { tab?.webView?.goForward() }
-                                ) { Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Avançar", tint = if (tab?.canGoForward?.value == true) VrzText else VrzTextDim.copy(alpha = 0.4f)) }
-
-                                IconButton(onClick = { tab?.webView?.reload() }) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = "Recarregar", tint = VrzText)
-                                }
-
-                                IconButton(onClick = { navigateInput(s.browserHomepage.ifBlank { "https://duckduckgo.com" }) }) {
-                                    Icon(Icons.Rounded.Home, contentDescription = "Início", tint = VrzText)
-                                }
-
-                                // Tabs Counter Button
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = VrzSurface2,
-                                    border = BorderStroke(1.dp, VrzOutline),
-                                    modifier = Modifier.clickable { showTabsSheet.value = true }.padding(horizontal = 2.dp)
-                                ) {
-                                    Row(Modifier.padding(horizontal = 9.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Icon(Icons.Rounded.Tab, contentDescription = null, tint = VrzText, modifier = Modifier.size(16.dp))
-                                        Text("${tabs.size}", color = VrzText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-
-                                Box {
-                                    IconButton(onClick = { showMenu.value = true }) {
-                                        Icon(Icons.Rounded.MoreVert, contentDescription = "Menu", tint = VrzText)
-                                    }
-                                    DropdownMenu(expanded = showMenu.value, onDismissRequest = { showMenu.value = false }) {
-                                        DropdownMenuItem(
-                                            text = { Text("Ver página em VR") },
-                                            leadingIcon = { Icon(Icons.Rounded.ViewInAr, contentDescription = null) },
-                                            onClick = { showMenu.value = false; openCurrentInVrBrowser() }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text(if (isBookmarked) "Remover favorito" else "Favoritar página") },
-                                            leadingIcon = { Icon(if (isBookmarked) Icons.Rounded.BookmarkRemove else Icons.Rounded.BookmarkAdd, contentDescription = null) },
-                                            onClick = {
-                                                showMenu.value = false
-                                                if (isBookmarked) {
-                                                    browserStore.removeBookmark(activeUrl)
-                                                    Toast.makeText(this@WebPlayerActivity, "Favorito removido", Toast.LENGTH_SHORT).show()
-                                                } else if (browserStore.addBookmark(tab?.title?.value.orEmpty(), activeUrl, s.privateSession)) {
-                                                    Toast.makeText(this@WebPlayerActivity, "Favorito salvo", Toast.LENGTH_SHORT).show()
-                                                } else {
-                                                    Toast.makeText(this@WebPlayerActivity, "Não salvo em sessão privada", Toast.LENGTH_SHORT).show()
-                                                }
-                                                bookmarksState.clear(); bookmarksState.addAll(browserStore.loadBookmarks())
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Favoritos") },
-                                            leadingIcon = { Icon(Icons.Rounded.Bookmarks, contentDescription = null) },
-                                            onClick = { showMenu.value = false; showBookmarksSheet.value = true }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Buscar na página") },
-                                            leadingIcon = { Icon(Icons.Rounded.FindInPage, contentDescription = null) },
-                                            onClick = { showMenu.value = false; showFindBar.value = true }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text(if (desktopModeState.value) "Modo mobile" else "Site para computador") },
-                                            leadingIcon = { Icon(Icons.Rounded.DesktopWindows, contentDescription = null) },
-                                            onClick = {
-                                                showMenu.value = false
-                                                desktopModeState.value = !desktopModeState.value
-                                                applySettingsToAllTabs()
-                                                tab?.webView?.reload()
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text(if (darkenModeState.value) "Desativar tema escuro" else "Escurecer páginas") },
-                                            leadingIcon = { Icon(Icons.Rounded.Security, contentDescription = null) },
-                                            onClick = {
-                                                showMenu.value = false
-                                                darkenModeState.value = !darkenModeState.value
-                                                tab?.webView?.reload()
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Dados de sites e exceções") },
-                                            leadingIcon = { Icon(Icons.Rounded.Shield, contentDescription = null) },
-                                            onClick = {
-                                                showMenu.value = false
-                                                startActivity(Intent(this@WebPlayerActivity, BrowserDataActivity::class.java))
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Limpar cookies e cache") },
-                                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
-                                            onClick = { showMenu.value = false; wipeAllWebData() }
-                                        )
-                                    }
-                                }
-                            }
                         }
                     }
 
@@ -725,69 +788,166 @@ class WebPlayerActivity : ComponentActivity() {
                         }
                     }
 
-                    // Detected Video Streams Sheet
+                    // "Vídeos nesta página" OLED Sheet (matches reference browser)
                     if (showStreamsSheet.value) {
-                        ModalBottomSheet(onDismissRequest = { showStreamsSheet.value = false }, containerColor = VrzSurface) {
-                            Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Vídeos detectados (${tab?.detectedStreams?.size ?: 0})", color = VrzText, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        ModalBottomSheet(onDismissRequest = { showStreamsSheet.value = false }, containerColor = Color(0xFF10131B)) {
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("Vídeos nesta página", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                    IconButton(onClick = { showStreamsSheet.value = false }, modifier = Modifier.size(30.dp)) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Fechar", tint = VrzTextDim, modifier = Modifier.size(18.dp))
+                                    }
+                                }
                                 LazyColumn(Modifier.fillMaxWidth().height(260.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     items(tab?.detectedStreams ?: emptyList()) { stream ->
-                                        Surface(shape = RoundedCornerShape(12.dp), color = VrzSurface2, border = BorderStroke(1.dp, VrzOutline), modifier = Modifier.fillMaxWidth()) {
-                                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                                                    Text("${stream.kind} · ${stream.label}", color = VrzText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                        val streamHost = AdBlockEngine.extractHost(stream.url)
+                                        val displayFile = Uri.parse(stream.url).lastPathSegment?.takeIf { it.isNotBlank() } ?: stream.label
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = Color(0xFF171B26),
+                                            border = BorderStroke(1.dp, Color(0xFF252C3D)),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    showStreamsSheet.value = false
+                                                    selectedStreamForChoice.value = stream
                                                 }
-                                                Text(stream.url, color = VrzTextDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                    Button(onClick = {
-                                                        showStreamsSheet.value = false
-                                                        val pageUrl = tab?.url?.value
-                                                        val ua = tab?.userAgent
-                                                        startActivity(
-                                                            VrPlayerActivity.createIntent(
-                                                                this@WebPlayerActivity,
-                                                                stream.url,
-                                                                stream.label,
-                                                                vrSplit = true,
-                                                                referer = pageUrl,
-                                                                userAgent = ua,
-                                                                headers = stream.headers,
-                                                                sourcePageUrl = pageUrl
-                                                            )
-                                                        )
-                                                    }) {
-                                                        Icon(Icons.Rounded.ViewInAr, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                        Spacer(Modifier.width(4.dp))
-                                                        Text("VR", fontSize = 12.sp)
-                                                    }
-                                                    OutlinedButton(onClick = {
-                                                        showStreamsSheet.value = false
-                                                        val pageUrl = tab?.url?.value
-                                                        val ua = tab?.userAgent
-                                                        startActivity(
-                                                            RegularPlayerActivity.createIntent(
-                                                                this@WebPlayerActivity,
-                                                                stream.url,
-                                                                stream.label,
-                                                                referer = pageUrl,
-                                                                userAgent = ua,
-                                                                headers = stream.headers,
-                                                                sourcePageUrl = pageUrl
-                                                            )
-                                                        )
-                                                    }) { Text("2D", fontSize = 12.sp) }
-                                                    IconButton(onClick = { pendingDownloadState.value = stream.url to "${stream.label}.${stream.kind.lowercase()}" }) {
-                                                        Icon(Icons.Rounded.Download, contentDescription = "Baixar", tint = accent)
-                                                    }
-                                                    IconButton(onClick = { copyText(stream.url) }) {
-                                                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copiar", tint = VrzTextDim)
-                                                    }
+                                        ) {
+                                            Row(
+                                                Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                    Text(
+                                                        displayFile,
+                                                        color = Color.White,
+                                                        fontSize = 14.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        "${stream.kind} · Pronto${if (streamHost.isNotBlank()) " · $streamHost" else ""}",
+                                                        color = VrzTextDim,
+                                                        fontSize = 11.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                IconButton(onClick = {
+                                                    pendingDownloadState.value = stream.url to "$displayFile.${stream.kind.lowercase()}"
+                                                }) {
+                                                    Icon(Icons.Rounded.Download, contentDescription = "Baixar", tint = Color.White.copy(alpha = 0.85f))
                                                 }
                                             }
                                         }
                                     }
                                 }
                                 Spacer(Modifier.height(8.dp))
+                            }
+                        }
+                    }
+
+                    // "Escolher reprodução" OLED Sheet (Assistir em VR vs Assistir em 2D)
+                    selectedStreamForChoice.value?.let { stream ->
+                        val displayFile = Uri.parse(stream.url).lastPathSegment?.takeIf { it.isNotBlank() } ?: stream.label
+                        val forceHls = stream.kind == "HLS"
+                        ModalBottomSheet(onDismissRequest = { selectedStreamForChoice.value = null }, containerColor = Color(0xFF10131B)) {
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("Escolher reprodução", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                        Text("${stream.kind} · $displayFile", color = VrzTextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    IconButton(onClick = { selectedStreamForChoice.value = null }, modifier = Modifier.size(30.dp)) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Fechar", tint = VrzTextDim, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = Color(0xFF192447),
+                                        border = BorderStroke(1.dp, Color(0xFF42599A)),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable {
+                                                selectedStreamForChoice.value = null
+                                                val pageUrl = tab?.url?.value
+                                                val ua = tab?.userAgent
+                                                startActivity(
+                                                    VrPlayerActivity.createIntent(
+                                                        this@WebPlayerActivity,
+                                                        stream.url,
+                                                        stream.label,
+                                                        vrSplit = true,
+                                                        referer = pageUrl,
+                                                        userAgent = ua,
+                                                        headers = stream.headers,
+                                                        sourcePageUrl = pageUrl,
+                                                        forceHls = forceHls
+                                                    )
+                                                )
+                                            }
+                                    ) {
+                                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Icon(Icons.Rounded.ViewInAr, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+                                            Text("Assistir em VR", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                            Text("Detectar automaticamente ao iniciar", color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp)
+                                        }
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = Color(0xFF171B26),
+                                        border = BorderStroke(1.dp, Color(0xFF283044)),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable {
+                                                selectedStreamForChoice.value = null
+                                                val pageUrl = tab?.url?.value
+                                                val ua = tab?.userAgent
+                                                startActivity(
+                                                    RegularPlayerActivity.createIntent(
+                                                        this@WebPlayerActivity,
+                                                        stream.url,
+                                                        stream.label,
+                                                        referer = pageUrl,
+                                                        userAgent = ua,
+                                                        headers = stream.headers,
+                                                        sourcePageUrl = pageUrl,
+                                                        forceHls = forceHls
+                                                    )
+                                                )
+                                            }
+                                    ) {
+                                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+                                            Text("Assistir em 2D", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                            Text("Neste telefone", color = VrzTextDim, fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            selectedStreamForChoice.value = null
+                                            pendingDownloadState.value = stream.url to "$displayFile.${stream.kind.lowercase()}"
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Baixar", fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { copyText(stream.url) },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Copiar link", fontSize = 12.sp)
+                                    }
+                                }
+                                Spacer(Modifier.height(10.dp))
                             }
                         }
                     }
@@ -960,6 +1120,7 @@ class WebPlayerActivity : ComponentActivity() {
                     holder.url.value = url
                     holder.blockedRequests.clear()
                     holder.detectedStreams.clear()
+                    mediaBannerDismissed.value = false
                     holder.redirectToastShown = false
                     holder.canGoBack.value = view?.canGoBack() == true
                     holder.canGoForward.value = view?.canGoForward() == true
@@ -1152,6 +1313,16 @@ class WebPlayerActivity : ComponentActivity() {
         holder.blockedRequests.add(0, BlockedRequest(url = url, host = AdBlockEngine.extractHost(url), reason = reason))
     }
 
+    private fun parseStreamLabelHint(rawLabel: String): Pair<String, String?> {
+        val trimmed = rawLabel.trim()
+        return when {
+            trimmed.endsWith(" [HLS]") -> trimmed.removeSuffix(" [HLS]").trim() to "HLS"
+            trimmed.endsWith(" [DASH]") -> trimmed.removeSuffix(" [DASH]").trim() to "DASH"
+            trimmed.endsWith(" [MP4]") -> trimmed.removeSuffix(" [MP4]").trim() to "MP4"
+            else -> trimmed to null
+        }
+    }
+
     private fun addDetectedStream(
         holder: BrowserTabHolder,
         url: String,
@@ -1162,6 +1333,8 @@ class WebPlayerActivity : ComponentActivity() {
             recordBlocked(holder, url, "Vídeo de anúncio (pre-roll) ignorado")
             return
         }
+        val (cleanLabel, hintedKind) = parseStreamLabelHint(label)
+        val kind = hintedKind ?: AdBlockEngine.streamKind(url)
         val mergedHeaders = if (headers.isNotEmpty()) {
             headers
         } else {
@@ -1172,13 +1345,19 @@ class WebPlayerActivity : ComponentActivity() {
         }
         val existingIdx = holder.detectedStreams.indexOfFirst { it.url == url }
         if (existingIdx >= 0) {
-            if (headers.isNotEmpty() && holder.detectedStreams[existingIdx].headers.size < mergedHeaders.size) {
-                holder.detectedStreams[existingIdx] = holder.detectedStreams[existingIdx].copy(headers = mergedHeaders)
+            val prev = holder.detectedStreams[existingIdx]
+            val upgradeKind = hintedKind != null && prev.kind != hintedKind && (hintedKind == "HLS" || hintedKind == "DASH")
+            val betterHeaders = headers.isNotEmpty() && prev.headers.size < mergedHeaders.size
+            if (upgradeKind || betterHeaders) {
+                holder.detectedStreams[existingIdx] = prev.copy(
+                    kind = if (upgradeKind) hintedKind!! else prev.kind,
+                    headers = if (betterHeaders) mergedHeaders else prev.headers
+                )
             }
             return
         }
-        val kind = AdBlockEngine.streamKind(url)
-        holder.detectedStreams.add(0, DetectedStream(url = url, label = label.ifBlank { "Vídeo" }, kind = kind, headers = mergedHeaders))
+        mediaBannerDismissed.value = false
+        holder.detectedStreams.add(0, DetectedStream(url = url, label = cleanLabel.ifBlank { "Vídeo" }, kind = kind, headers = mergedHeaders))
     }
 
     private fun navigateInput(raw: String) {

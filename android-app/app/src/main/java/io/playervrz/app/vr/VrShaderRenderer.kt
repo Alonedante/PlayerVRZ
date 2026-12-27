@@ -300,7 +300,12 @@ class VrShaderRenderer(
         val bgB = Color.blue(bg) / 255f
 
         val needTwoEyes = cfg.splitStereo || cfg.anaglyph
-        val ipdM = if (needTwoEyes) (s.lensSpacingMm / 1000f) * 0.65f else 0f
+        // Only apply horizontal GL camera separation for explicit room depth;
+        // 2D/MONO cinema and SBS/TB (which already contain baked stereo disparity) use 0f
+        // so both eyes ALWAYS fuse cleanly into ONE sharp screen with zero double vision!
+        val useCameraIpd = needTwoEyes && !cfg.browserMode && cfg.screenType == ScreenType.FLAT &&
+            cfg.stereoType == StereoType.MONO && s.environment != VrEnvironment.NONE
+        val ipdM = if (useCameraIpd) ((s.lensSpacingMm / 1000f) * 0.25f).coerceIn(0f, 0.018f) else 0f
 
         if (!needTwoEyes) {
             // Crisp Magic Window 3D mode (direct render to screen!)
@@ -309,26 +314,29 @@ class VrShaderRenderer(
             GLES20.glClearColor(bgR, bgG, bgB, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
             val aspect = viewW.toFloat() / max(1, viewH).toFloat()
-            val fov = (s.lensFovDeg.toFloat()).coerceIn(50f, 95f)
+            val fov = (s.lensFovDeg.toFloat()).coerceIn(55f, 95f)
             renderEyeScene(cfg, eyeIndex = 0, eyeOffsetX = 0f, fovDeg = fov, viewportAspect = aspect, drawReticle = cfg.browserMode || cfg.showGazeOnHit)
             return
         }
+
+        // Match exact half-screen display aspect so each lens renders with zero stretch or double shift
+        val eyeAspect = (viewW * 0.5f) / max(1, viewH).toFloat()
+        val fovEye = s.lensFovDeg.toFloat().coerceIn(60f, 105f)
+        val drawGaze = cfg.browserMode || (s.showCrosshair && cfg.screenType != ScreenType.FLAT)
 
         // Pass 1: Left eye -> fboLeft
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboLeft)
         GLES20.glViewport(0, 0, fboW, fboH)
         GLES20.glClearColor(bgR, bgG, bgB, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
-        val eyeAspect = fboW.toFloat() / max(1, fboH).toFloat()
-        val fovEye = s.lensFovDeg.toFloat().coerceIn(50f, 110f)
-        renderEyeScene(cfg, eyeIndex = 0, eyeOffsetX = -ipdM * 0.5f, fovDeg = fovEye, viewportAspect = eyeAspect, drawReticle = s.showCrosshair || cfg.browserMode)
+        renderEyeScene(cfg, eyeIndex = 0, eyeOffsetX = -ipdM * 0.5f, fovDeg = fovEye, viewportAspect = eyeAspect, drawReticle = drawGaze)
 
         // Pass 1: Right eye -> fboRight
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboRight)
         GLES20.glViewport(0, 0, fboW, fboH)
         GLES20.glClearColor(bgR, bgG, bgB, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
-        renderEyeScene(cfg, eyeIndex = 1, eyeOffsetX = ipdM * 0.5f, fovDeg = fovEye, viewportAspect = eyeAspect, drawReticle = s.showCrosshair || cfg.browserMode)
+        renderEyeScene(cfg, eyeIndex = 1, eyeOffsetX = ipdM * 0.5f, fovDeg = fovEye, viewportAspect = eyeAspect, drawReticle = drawGaze)
 
         // Pass 2: Composite to display with Cardboard K1/K2/K3 optical distortion OR Anaglyph
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
@@ -353,7 +361,7 @@ class VrShaderRenderer(
         val useGyro = s.gyroscopeEnabled && !s.holdFront
         val desiredYaw = (if (useGyro) (targetYawDeg - yawOffsetDeg) else 0f) + touchYawDeg
         val desiredPitch = ((if (useGyro) targetPitchDeg else 0f) + touchPitchDeg).coerceIn(-82f, 82f)
-        val desiredRoll = if (useGyro && !cfg.browserMode) targetRollDeg.coerceIn(-45f, 45f) else 0f
+        val desiredRoll = if (useGyro && !cfg.browserMode && cfg.screenType != ScreenType.FLAT) targetRollDeg.coerceIn(-25f, 25f) else 0f
 
         val predFactor = (s.posePredictionMs / 120f).coerceIn(0f, 0.5f)
         val dy = angleDelta(targetYawDeg, prevTargetYaw) * predFactor
@@ -510,14 +518,14 @@ class VrShaderRenderer(
         GLES20.glUniform1i(GLES20.glGetUniformLocation(lensProgram, "uMode"), mode)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(lensProgram, "uAnaglyphColor"), if (s.anaglyphByColour) 1 else 0)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(lensProgram, "uDistortOn"), if (s.lensDistortionEnabled && mode == 1) 1 else 0)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uK1"), s.lensK1Milli / 1000f)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uK2"), s.lensK2Milli / 1000f)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uK3"), s.lensK3Milli / 1000f)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uK1"), (s.lensK1Milli / 1000f).coerceIn(0f, 0.35f))
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uK2"), (s.lensK2Milli / 1000f).coerceIn(0f, 0.25f))
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uK3"), (s.lensK3Milli / 1000f).coerceIn(0f, 0.15f))
         GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uChroma"), s.chromaticAberration / 1000f)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uEyeScale"), (s.eyeScalePercent / 100f).coerceIn(0.7f, 1.0f))
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uEyeWindow"), (s.eyeWindowPercent / 100f).coerceIn(0.8f, 1.0f))
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uEyeScale"), (s.eyeScalePercent / 100f).coerceIn(0.75f, 1.0f))
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uEyeWindow"), (s.eyeWindowPercent / 100f).coerceIn(0.85f, 1.0f))
         val shiftSign = if (leftEyePass) -1f else 1f
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uEyeShift"), shiftSign * (s.eyeShiftPercent / 100f))
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(lensProgram, "uEyeShift"), shiftSign * (s.eyeShiftPercent / 100f).coerceIn(-0.08f, 0.08f))
         GLES20.glUniform1i(GLES20.glGetUniformLocation(lensProgram, "uSoftEdge"), if (s.lensSoftEdge) 1 else 0)
 
         val aPos = GLES20.glGetAttribLocation(lensProgram, "aPos")

@@ -166,6 +166,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     private val titleState = mutableStateOf("Navegador VR")
     private val blockedCountState = mutableIntStateOf(0)
     private val detectedVideoUrlState = mutableStateOf<String?>(null)
+    @Volatile private var detectedVideoForceHls = false
     @Volatile private var detectedVideoHeaders: Map<String, String> = emptyMap()
     @Volatile private var currentUserAgent: String = StreamDataSourceFactory.DEFAULT_MOBILE_UA
     private val showAddressDialog = mutableStateOf(false)
@@ -639,14 +640,17 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                     if (!AdBlockEngine.isPreRollOrAdStream(streamUrl) &&
                         !AdBlockEngine.isLikelyAdUrl(streamUrl, urlState.value, settingsState.value.adBlockLevel)
                     ) {
+                        val (cleanLabel, hintedKind) = parseStreamLabelHint(label)
+                        val isHls = hintedKind == "HLS" || AdBlockEngine.streamKind(streamUrl) == "HLS"
                         if (detectedVideoHeaders.isEmpty()) {
                             detectedVideoHeaders = StreamDataSourceFactory.buildHeadersBundleMap(
                                 referer = urlState.value,
                                 userAgent = currentUserAgent
                             )
                         }
+                        detectedVideoForceHls = detectedVideoForceHls && detectedVideoUrlState.value == streamUrl || isHls
                         detectedVideoUrlState.value = streamUrl
-                        if (label.isNotBlank()) titleState.value = label
+                        if (cleanLabel.isNotBlank()) titleState.value = cleanLabel
                     } else {
                         blockedCountState.intValue += 1
                     }
@@ -660,6 +664,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                     urlState.value = url
                     blockedCountState.intValue = 0
                     detectedVideoUrlState.value = null
+                    detectedVideoForceHls = false
                     detectedVideoHeaders = emptyMap()
                     browserStore.recordVisitedHost(AdBlockEngine.extractHost(url), settingsState.value.privateSession)
                 }
@@ -698,6 +703,9 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                         capturedHeaders = request.requestHeaders ?: emptyMap()
                     )
                     detectedVideoHeaders = captured
+                    if (AdBlockEngine.streamKind(reqUrl) == "HLS") {
+                        detectedVideoForceHls = true
+                    }
                     runOnUiThread { detectedVideoUrlState.value = reqUrl }
                 }
                 return super.shouldInterceptRequest(view, request)
@@ -879,6 +887,16 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
+    private fun parseStreamLabelHint(rawLabel: String): Pair<String, String?> {
+        val trimmed = rawLabel.trim()
+        return when {
+            trimmed.endsWith(" [HLS]") -> trimmed.removeSuffix(" [HLS]").trim() to "HLS"
+            trimmed.endsWith(" [DASH]") -> trimmed.removeSuffix(" [DASH]").trim() to "DASH"
+            trimmed.endsWith(" [MP4]") -> trimmed.removeSuffix(" [MP4]").trim() to "MP4"
+            else -> trimmed to null
+        }
+    }
+
     private fun launchDetectedVideoInVr(videoUrl: String) {
         val pageUrl = urlState.value
         webView?.onPause()
@@ -891,7 +909,8 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                 referer = pageUrl,
                 userAgent = currentUserAgent,
                 headers = detectedVideoHeaders,
-                sourcePageUrl = pageUrl
+                sourcePageUrl = pageUrl,
+                forceHls = detectedVideoForceHls
             )
         )
     }
