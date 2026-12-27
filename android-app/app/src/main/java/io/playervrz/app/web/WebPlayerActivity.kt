@@ -210,6 +210,7 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
     private val customFullscreenView = mutableStateOf<View?>(null)
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private val siteXrActiveState = mutableStateOf(false)
+    private var lastAutoVrTakeoverMs = 0L
 
     private var webContainer: FrameLayout? = null
     private var clearOnExit = false
@@ -305,7 +306,6 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
             val isBookmarked = bookmarksState.any { it.url == activeUrl }
 
             val siteVrActive = siteXrActiveState.value
-            val isAstalaVr = activeHost.contains("astalavr", ignoreCase = true)
 
             PlayerVrzTheme(privateSession = s.privateSession) {
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -656,8 +656,8 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
                                 modifier = Modifier.fillMaxSize()
                             )
 
-                            // Sleek floating bottom "Assistir em VR" pill (never overlaps active site VR or AstalaVR's built-in stereo player)
-                            if (streamCount > 0 && !vrPillDismissed.value && !siteVrActive && !isAstalaVr && customFullscreenView.value == null) {
+                            // Sleek floating bottom "Assistir em VR" pill (always available so our native VR supersedes site VR!)
+                            if (streamCount > 0 && !vrPillDismissed.value && !siteVrActive && customFullscreenView.value == null) {
                                 Surface(
                                     shape = RoundedCornerShape(24.dp),
                                     color = Color(0xFF192447).copy(alpha = 0.94f),
@@ -972,7 +972,7 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                     Text(
-                                                        "${stream.kind} · Pronto${if (streamHost.isNotBlank()) " · $streamHost" else ""}",
+                                                        "${stream.kind} · Pronto${if (streamHost.isNotBlank()) " · $streamHost" else ""}${if (stream.capturePriority >= 2) " · cabeçalhos da solicitação" else ""}",
                                                         color = VrzTextDim,
                                                         fontSize = 11.sp,
                                                         maxLines = 1,
@@ -1264,12 +1264,38 @@ class WebPlayerActivity : ComponentActivity(), SensorEventListener {
             fun onSiteXrSessionState(active: Boolean, mode: String) {
                 siteXrSessionActive = active
                 runOnUiThread {
-                    siteXrActiveState.value = active
                     if (active) {
+                        val best = pickBestStreamForVr(holder.detectedStreams)
+                        val now = System.currentTimeMillis()
+                        if (best != null && now - lastAutoVrTakeoverMs > 3000L) {
+                            lastAutoVrTakeoverMs = now
+                            // Always let OUR native VR player supersede the site's blocked/broken VR player!
+                            exitSiteVrSessionUi(endXr = true)
+                            runCatching { CookieManager.getInstance().flush() }
+                            val pageUrl = holder.url.value
+                            startActivity(
+                                VrPlayerActivity.createIntent(
+                                    this@WebPlayerActivity,
+                                    best.url,
+                                    best.label,
+                                    vrSplit = true,
+                                    referer = pageUrl,
+                                    userAgent = holder.userAgent,
+                                    headers = best.headers,
+                                    sourcePageUrl = pageUrl,
+                                    forceHls = best.kind == "HLS"
+                                )
+                            )
+                            return@runOnUiThread
+                        }
+                        siteXrActiveState.value = true
                         hasXrBasePose = false
                         enterImmersiveVrWindow()
-                    } else if (customFullscreenView.value == null) {
-                        exitImmersiveVrWindow()
+                    } else {
+                        siteXrActiveState.value = false
+                        if (customFullscreenView.value == null) {
+                            exitImmersiveVrWindow()
+                        }
                     }
                     syncXrSensorState()
                 }

@@ -169,8 +169,8 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
 
     // Compact pure-black 3D curved floating VR icon pill (rendered inside OpenGL stereo pass!)
     private val HUD_DIST = 4.3f
-    private val HUD_WIDTH = 2.65f
-    private val HUD_CENTER_Y = -1.32f
+    private val HUD_WIDTH = 3.05f
+    private val HUD_CENTER_Y = -1.25f
     private val HUD_CURVE_DEG = 16f
     private val hudBitmapA: Bitmap = Bitmap.createBitmap(VrFloatingHud.TEX_W, VrFloatingHud.TEX_H, Bitmap.Config.ARGB_8888)
     private val hudBitmapB: Bitmap = Bitmap.createBitmap(VrFloatingHud.TEX_W, VrFloatingHud.TEX_H, Bitmap.Config.ARGB_8888)

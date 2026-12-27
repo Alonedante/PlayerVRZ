@@ -59,13 +59,13 @@ object StreamDataSourceFactory {
     ): MediaSource {
         val parsed = Uri.parse(mediaUri)
         val deviceUa = resolveDefaultUserAgent(context)
+        val capturedUa = extraHeaders.entries
+            .firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value
+            ?.takeIf { it.isNotBlank() }
         val ua = if (useDefaultUa) {
             deviceUa
         } else {
-            userAgent?.takeIf { it.isNotBlank() }
-                ?: extraHeaders.entries.firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value
-                    ?.takeIf { it.isNotBlank() }
-                ?: deviceUa
+            capturedUa ?: userAgent?.takeIf { it.isNotBlank() } ?: deviceUa
         }
 
         val requestProps = linkedMapOf<String, String>()
@@ -79,9 +79,11 @@ object StreamDataSourceFactory {
             requestProps[k] = v
         }
 
-        val baseReferer = referer?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
-            ?: extraHeaders.entries.firstOrNull { it.key.equals("referer", ignoreCase = true) }?.value
-                ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        val capturedReferer = extraHeaders.entries
+            .firstOrNull { it.key.equals("referer", ignoreCase = true) }?.value
+            ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        val baseReferer = capturedReferer
+            ?: referer?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
             ?: defaultRefererFor(mediaUri)
 
         if (originOnlyReferer) {
@@ -97,29 +99,6 @@ object StreamDataSourceFactory {
 
         if (requestProps.keys.none { it.equals("accept", ignoreCase = true) }) {
             requestProps["Accept"] = "*/*"
-        }
-        if (requestProps.keys.none { it.equals("accept-language", ignoreCase = true) }) {
-            requestProps["Accept-Language"] = "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7"
-        }
-        if (!stripOriginReferer && !originOnlyReferer && !baseReferer.isNullOrBlank()) {
-            val mediaHost = parsed.host?.lowercase(Locale.US).orEmpty()
-            val refHost = Uri.parse(baseReferer).host?.lowercase(Locale.US).orEmpty()
-            if (mediaHost.isNotBlank() && refHost.isNotBlank()) {
-                val fetchSite = when {
-                    mediaHost == refHost -> "same-origin"
-                    sameRootDomain(mediaHost, refHost) -> "same-site"
-                    else -> "cross-site"
-                }
-                if (requestProps.keys.none { it.equals("sec-fetch-dest", ignoreCase = true) }) {
-                    requestProps["Sec-Fetch-Dest"] = "video"
-                }
-                if (requestProps.keys.none { it.equals("sec-fetch-mode", ignoreCase = true) }) {
-                    requestProps["Sec-Fetch-Mode"] = if (includeOrigin) "cors" else "no-cors"
-                }
-                if (requestProps.keys.none { it.equals("sec-fetch-site", ignoreCase = true) }) {
-                    requestProps["Sec-Fetch-Site"] = fetchSite
-                }
-            }
         }
 
         if (!stripCookies) {
@@ -201,12 +180,6 @@ object StreamDataSourceFactory {
         val parts = host.split('.')
         if (parts.size <= 2) null else "$scheme://${parts.takeLast(2).joinToString(".")}"
     }.getOrNull()
-
-    private fun sameRootDomain(a: String, b: String): Boolean {
-        val partsA = a.split('.').takeLast(2)
-        val partsB = b.split('.').takeLast(2)
-        return partsA.size == 2 && partsA == partsB
-    }
 
     fun buildHeadersBundleMap(
         referer: String?,
