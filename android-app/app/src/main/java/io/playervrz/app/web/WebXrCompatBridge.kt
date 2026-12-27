@@ -128,6 +128,47 @@ object WebXrCompatBridge {
     }
   } catch (e) {}
 
+  // Ensure WebGL contexts support makeXRCompatible() and report xrCompatible (required by Three.js / Video.js VR / Eporner!)
+  function patchWebGlXrCompat(ctor) {
+    if (!ctor || !ctor.prototype) return;
+    if (typeof ctor.prototype.makeXRCompatible !== 'function') {
+      ctor.prototype.makeXRCompatible = function() {
+        this.__vrzXrCompat = true;
+        return Promise.resolve();
+      };
+    }
+    if (typeof ctor.prototype.getContextAttributes === 'function') {
+      var origGetAttrs = ctor.prototype.getContextAttributes;
+      ctor.prototype.getContextAttributes = function() {
+        var attrs = origGetAttrs.apply(this, arguments);
+        if (attrs && typeof attrs === 'object') {
+          if (this.__vrzXrCompat && !('xrCompatible' in attrs)) {
+            attrs.xrCompatible = true;
+          }
+        }
+        return attrs;
+      };
+    }
+  }
+  try { patchWebGlXrCompat(window.WebGLRenderingContext); } catch (e) {}
+  try { patchWebGlXrCompat(window.WebGL2RenderingContext); } catch (e) {}
+
+  // Also notice window.ondeviceorientation = fn assignments
+  try {
+    var _onDevOrient = null;
+    Object.defineProperty(window, 'ondeviceorientation', {
+      get: function() { return _onDevOrient; },
+      set: function(fn) {
+        _onDevOrient = fn;
+        if (typeof fn === 'function') {
+          hasOrientListener = true;
+          notifyAndroidConsumerState();
+        }
+      },
+      configurable: true
+    });
+  } catch (e) {}
+
   // ---- Minimal right-handed WebXR Math helpers ----
   var DEG2RAD = Math.PI / 180;
 
@@ -316,6 +357,7 @@ object WebXrCompatBridge {
     this.transform = transform;
     this.projectionMatrix = projectionMatrix;
     this.recommendedViewportScale = 1.0;
+    this.isFirstPersonObserver = false;
     this._index = index || 0;
   }
   XRView.prototype.requestViewportScale = function() {};
@@ -333,6 +375,9 @@ object WebXrCompatBridge {
     var canvas = context && context.canvas;
     var scale = (options && options.framebufferScaleFactor) || 1;
     this.antialias = options && typeof options.antialias === 'boolean' ? options.antialias : true;
+    this.depth = options && typeof options.depth === 'boolean' ? options.depth : true;
+    this.stencil = options && typeof options.stencil === 'boolean' ? options.stencil : false;
+    this.alpha = options && typeof options.alpha === 'boolean' ? options.alpha : true;
     this.ignoreDepthValues = true;
     this.framebuffer = null;
     this.framebufferWidth = Math.max(1, Math.floor(((canvas && canvas.width) || window.innerWidth || 1280) * scale));
@@ -341,15 +386,17 @@ object WebXrCompatBridge {
   XRWebGLLayer.getNativeFramebufferScaleFactor = function() { return 1.0; };
   XRWebGLLayer.prototype.getViewport = function(view) {
     var canvas = this._gl && this._gl.canvas;
-    var w = (canvas && canvas.width) || this.framebufferWidth;
-    var h = (canvas && canvas.height) || this.framebufferHeight;
-    this.framebufferWidth = w;
-    this.framebufferHeight = h;
+    var w = (canvas && canvas.width > 0) ? canvas.width : this.framebufferWidth;
+    var h = (canvas && canvas.height > 0) ? canvas.height : this.framebufferHeight;
+    this.framebufferWidth = Math.max(1, w);
+    this.framebufferHeight = Math.max(1, h);
     if (!view || view.eye === 'none') {
-      return new XRViewport(0, 0, w, h);
+      return new XRViewport(0, 0, this.framebufferWidth, this.framebufferHeight);
     }
-    var halfW = Math.floor(w * 0.5);
-    return view.eye === 'right' ? new XRViewport(halfW, 0, w - halfW, h) : new XRViewport(0, 0, halfW, h);
+    var halfW = Math.floor(this.framebufferWidth * 0.5);
+    return view.eye === 'right'
+      ? new XRViewport(halfW, 0, Math.max(1, this.framebufferWidth - halfW), this.framebufferHeight)
+      : new XRViewport(0, 0, Math.max(1, halfW), this.framebufferHeight);
   };
 
   function XRInputSource(handedness, targetRayMode, gamepad) {
@@ -435,6 +482,11 @@ object WebXrCompatBridge {
     this._rafMap = {};
     this.visibilityState = 'visible';
     this.environmentBlendMode = 'opaque';
+    this.interactionMode = 'screen-space';
+    this.frameRate = 60;
+    this.supportedFrameRates = new Float32Array([60]);
+    this.preferredReflectionFormat = 'srgba8';
+    this.enabledFeatures = ['viewer', 'local', 'local-floor'].concat((options && options.optionalFeatures) || []);
     this.renderState = {
       depthNear: 0.1,
       depthFar: 1000.0,
@@ -465,6 +517,7 @@ object WebXrCompatBridge {
       notifyAndroidSessionState(true, mode);
     }
   }
+  XRSession.prototype.updateTargetFrameRate = function() { return Promise.resolve(); };
   XRSession.prototype.updateRenderState = function(state) {
     if (!state || this._ended) return;
     if (typeof state.depthNear === 'number') this.renderState.depthNear = state.depthNear;
@@ -490,7 +543,7 @@ object WebXrCompatBridge {
       delete self._rafMap[id];
       var frame = new XRFrame(self);
       frame.predictedDisplayTime = ts;
-      cb(ts, frame);
+      try { cb(ts, frame); } catch (e) {}
     });
     this._rafMap[id] = nativeId;
     return id;

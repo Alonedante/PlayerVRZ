@@ -15,6 +15,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -1305,6 +1306,16 @@ class WebPlayerActivity : ComponentActivity() {
 
             override fun onHideCustomView() {
                 hideCustomView()
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                if (request == null) return
+                val allowed = request.resources.filter { it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID }.toTypedArray()
+                if (allowed.isNotEmpty()) {
+                    request.grant(allowed)
+                } else {
+                    request.deny()
+                }
             }
         }
     }

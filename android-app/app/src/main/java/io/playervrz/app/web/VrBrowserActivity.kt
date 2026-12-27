@@ -21,12 +21,14 @@ import android.os.Looper
 import android.os.Message
 import android.os.SystemClock
 import android.view.Display
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.View
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -245,6 +247,8 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
     @Volatile private var siteXrConsumerActive = false
     @Volatile private var siteXrSessionActive = false
     @Volatile private var lastXrRollDeg = 0f
+    private var customVideoView: View? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
 
     // Fixed upper-view 3D "Centralizar" button (always reachable, even if turned backwards!)
     private val topBarBitmapA: Bitmap = Bitmap.createBitmap(VrTopRecenterButton.TEX_W, VrTopRecenterButton.TEX_H, Bitmap.Config.ARGB_8888)
@@ -285,6 +289,8 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
         private val w: Int,
         private val h: Int
     ) : Presentation(outerContext, display) {
+        var rootContainer: FrameLayout? = null
+
         override fun onCreate(savedInstanceState: Bundle?) {
             super.onCreate(savedInstanceState)
             window?.addFlags(
@@ -294,6 +300,7 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
             val root = FrameLayout(context).apply {
                 setBackgroundColor(AndroidColor.rgb(15, 18, 24))
             }
+            rootContainer = root
             (targetWebView.parent as? FrameLayout)?.removeView(targetWebView)
             targetWebView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
             root.addView(targetWebView, FrameLayout.LayoutParams(w, h))
@@ -1027,16 +1034,46 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
         val wv = webView ?: return
         val px = (u * WEB_W).coerceIn(0f, (WEB_W - 1).toFloat())
         val py = (v * WEB_H).coerceIn(0f, (WEB_H - 1).toFloat())
-        val now = SystemClock.uptimeMillis()
-        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, px, py, 0)
-        val up = MotionEvent.obtain(now, now + 40, MotionEvent.ACTION_UP, px, py, 0)
+        val downTime = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, px, py, 0).apply {
+            source = InputDevice.SOURCE_TOUCHSCREEN
+        }
         wv.dispatchTouchEvent(down)
-        wv.dispatchTouchEvent(up)
         down.recycle()
-        up.recycle()
+        mainHandler.postDelayed({
+            val upTime = SystemClock.uptimeMillis()
+            val up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, px, py, 0).apply {
+                source = InputDevice.SOURCE_TOUCHSCREEN
+            }
+            wv.dispatchTouchEvent(up)
+            up.recycle()
+        }, 45L)
         if (siteXrSessionActive) {
             WebXrCompatBridge.triggerSelect(wv)
         }
+        // Gentle play nudge if the user tapped a <video>/play button that stayed paused inside the VirtualDisplay
+        val jsX = u.coerceIn(0f, 1f)
+        val jsY = v.coerceIn(0f, 1f)
+        mainHandler.postDelayed({
+            wv.evaluateJavascript(
+                """(function(){try{
+                  var cx = Math.round((window.innerWidth||1280)*$jsX);
+                  var cy = Math.round((window.innerHeight||720)*$jsY);
+                  var el = document.elementFromPoint(cx, cy);
+                  if (!el) return;
+                  var cls = ((el.className||'')+' '+(el.getAttribute&&el.getAttribute('aria-label')||'')+' '+(el.id||'')).toLowerCase();
+                  var isPlayBtn = /big-play|play-btn|play-button|vjs-play|start-play/.test(cls) || el.tagName === 'VIDEO';
+                  var box = el.closest ? el.closest('.video-js,[class*="player"],[id*="player"]') : null;
+                  if (isPlayBtn || (box && el.tagName !== 'INPUT' && el.tagName !== 'SELECT')) {
+                    var vid = (el.tagName === 'VIDEO') ? el : (box ? box.querySelector('video') : null);
+                    if (vid && vid.paused && vid.readyState >= 0) {
+                      vid.play().catch(function(){});
+                    }
+                  }
+                }catch(e){}})();""",
+                null
+            )
+        }, 120L)
     }
 
     private fun openVrKeyboard(initialText: String, urlMode: Boolean) {
@@ -1543,7 +1580,48 @@ class VrBrowserActivity : ComponentActivity(), SensorEventListener {
                 resultMsg.sendToTarget()
                 return true
             }
+
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (view == null) { callback?.onCustomViewHidden(); return }
+                if (customVideoView != null) {
+                    hideCustomView()
+                }
+                customVideoView = view
+                customViewCallback = callback
+                val targetParent = webPresentation?.rootContainer ?: fallbackContainer
+                targetParent?.addView(
+                    view,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                )
+            }
+
+            override fun onHideCustomView() {
+                hideCustomView()
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                if (request == null) return
+                val allowed = request.resources.filter { it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID }.toTypedArray()
+                if (allowed.isNotEmpty()) {
+                    request.grant(allowed)
+                } else {
+                    request.deny()
+                }
+            }
         }
+    }
+
+    private fun hideCustomView() {
+        val v = customVideoView
+        if (v != null) {
+            (v.parent as? FrameLayout)?.removeView(v)
+        }
+        customVideoView = null
+        customViewCallback?.onCustomViewHidden()
+        customViewCallback = null
     }
 
     private fun navigate(raw: String) {

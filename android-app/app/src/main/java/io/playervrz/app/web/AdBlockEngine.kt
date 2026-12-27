@@ -39,7 +39,7 @@ object AdBlockEngine {
         "/popunder", "/clickunder", "/popads", "/popup.js", "/pop.js", "/adserver", "/pagead/", "/ads.js",
         "/adsbygoogle", "/prebid", "/vast.xml", "/vast/", "/vpaid", "/ima3.js", "/banner_ad", "/banner/",
         "/doubleclick", "/clicktrack", "/ad_frame", "/adiframe", "/sponsor_ad", "/sponsor/", "/sticky-ad",
-        "/interstitial", "/preroll", "/pre-roll", "/midroll", "/bumper", "/promo/", "/advert",
+        "/interstitial", "/preroll", "/pre-roll", "/midroll", "/bumper", "/promo_ad", "/ad_promo", "/advert",
         "/advideo", "/ad_video", "/ad-video", "/adbreak", "/ad-break", "/redirect?ad="
     )
 
@@ -89,7 +89,10 @@ object AdBlockEngine {
         if (adPathHints.any { low.contains(it) }) {
             return true
         }
-        if (low.contains("?pb=") && low.contains("&pbc=") || low.contains("/css/a/") || low.contains("/js/a/")) {
+        if (low.contains("?pb=") && low.contains("&pbc=")) {
+            return true
+        }
+        if ((low.contains("/css/a/") || low.contains("/js/a/")) && pageUrl != null && host.isNotBlank() && !isSameSite(url, pageUrl)) {
             return true
         }
         if (level == AdBlockLevel.AGGRESSIVE && pageUrl != null && host.isNotBlank() && !isSameSite(url, pageUrl)) {
@@ -267,7 +270,20 @@ object AdBlockEngine {
     }
   }
 
-  // 4. Invisible clickjacking overlay & fake transparent layer killer!
+  // 4. Invisible clickjacking overlay & fake transparent layer killer (NEVER touches video/canvas player layers!)
+  var playerHintRe = /player|video|vjs|jw-|plyr|hls|dash|media|controls|poster|play-btn|big-play|vr-canvas|eporner|embed|pannellum|aframe/i;
+  function isInsidePlayerWidget(el) {
+    var cur = el;
+    for (var depth = 0; cur && depth < 5; depth++) {
+      if (cur.tagName === 'VIDEO' || cur.tagName === 'CANVAS') return true;
+      var idCls = ((cur.id || '') + ' ' + (typeof cur.className === 'string' ? cur.className : '')).toLowerCase();
+      if (idCls && playerHintRe.test(idCls)) return true;
+      if (cur.querySelector && (cur.querySelector('video') || cur.querySelector('canvas'))) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
   function killInvisibleOverlays() {
     if (!strictOn) return;
     var vw = window.innerWidth || document.documentElement.clientWidth || 360;
@@ -278,20 +294,20 @@ object AdBlockEngine {
     for (var i = 0; i < nodes.length; i++) {
       var el = nodes[i];
       if (!el || el.tagName === 'BODY' || el.tagName === 'HTML') continue;
-      if (el.querySelector && el.querySelector('video')) continue;
+      if (isInsidePlayerWidget(el)) continue;
       var cs = window.getComputedStyle(el);
       if (!cs) continue;
       var pos = cs.position;
-      if (pos !== 'fixed' && pos !== 'absolute') continue;
+      if (pos !== 'fixed') continue;
       var zi = parseInt(cs.zIndex, 10) || 0;
-      if (zi < 100) continue;
+      if (zi < 500) continue;
       var r = el.getBoundingClientRect();
-      if (r.width * r.height < area * 0.35) continue;
+      if (r.width * r.height < area * 0.65) continue;
       var op = parseFloat(cs.opacity);
       var bg = cs.backgroundColor || '';
-      var isTransparent = (op <= 0.08) || bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)';
+      var isTransparent = (op <= 0.05) || bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)';
       var textLen = (el.innerText || '').trim().length;
-      if (isTransparent && textLen < 20) {
+      if (isTransparent && textLen < 12) {
         el.style.setProperty('display', 'none', 'important');
         el.style.setProperty('pointer-events', 'none', 'important');
         killed++;
@@ -360,6 +376,8 @@ object AdBlockEngine {
           try {
             var url = resp.url || reqUrl || '';
             var ct = (resp.headers && resp.headers.get) ? (resp.headers.get('content-type') || '') : '';
+            var cl = (resp.headers && resp.headers.get) ? (parseInt(resp.headers.get('content-length') || '0', 10) || 0) : 0;
+            if (cl > 0 && cl > 524288) return resp;
             if (ct.toLowerCase().indexOf('mpegurl') !== -1 || ct.toLowerCase().indexOf('dash+xml') !== -1) {
               inspectManifestText(url, ct, '');
             } else if (ct.toLowerCase().indexOf('video/') === 0) {
@@ -502,21 +520,44 @@ object AdBlockEngine {
     return 'NONE';
   };
 
+  function findBestVideo() {
+    var vids = document.querySelectorAll('video');
+    var best = null;
+    var bestScore = -1;
+    for (var i = 0; i < vids.length; i++) {
+      var v = vids[i];
+      if (!v) continue;
+      var r = v.getBoundingClientRect ? v.getBoundingClientRect() : { width: 0, height: 0 };
+      var area = Math.max(0, r.width * r.height);
+      var score = area;
+      if (!v.paused && !v.ended) score += 10000000;
+      if (v.readyState >= 2) score += 2000000;
+      if (v.currentSrc || v.src || v.querySelector('source')) score += 1000000;
+      if (v.muted && v.loop && r.width < 320) score -= 5000000;
+      if (score > bestScore) {
+        bestScore = score;
+        best = v;
+      }
+    }
+    return best;
+  }
+
   window.__vrzExpandSiteVideo = function(expand) {
     try {
-      var v = document.querySelector('video');
+      var v = findBestVideo();
       if (!expand) {
-        if (window.__vrzPrevStyle && window.__vrzExpandedEl) {
+        if (window.__vrzPrevStyle !== undefined && window.__vrzExpandedEl) {
           window.__vrzExpandedEl.setAttribute('style', window.__vrzPrevStyle);
         }
         window.__vrzExpandedEl = null;
-        window.__vrzPrevStyle = '';
+        window.__vrzPrevStyle = undefined;
         return 'RESTORED';
       }
       if (!v) return 'NO_VIDEO';
       window.__vrzExpandedEl = v;
       window.__vrzPrevStyle = v.getAttribute('style') || '';
       v.setAttribute('style', 'position:fixed !important;inset:0 !important;width:100vw !important;height:100vh !important;max-width:none !important;max-height:none !important;z-index:2147483647 !important;background:#000 !important;object-fit:contain !important;margin:0 !important;padding:0 !important;');
+      try { v.controls = true; } catch (e) {}
       if (v.play) v.play().catch(function() {});
       return 'EXPANDED';
     } catch(e) { return 'ERR'; }
