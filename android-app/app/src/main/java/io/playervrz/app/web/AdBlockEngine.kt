@@ -89,7 +89,7 @@ object AdBlockEngine {
         if (adPathHints.any { low.contains(it) }) {
             return true
         }
-        if (low.contains("?pb=") && low.contains("&pbc=")) {
+        if ((low.contains("?pb=") && low.contains("&pbc=")) || (low.contains("pbi=") && low.contains("pbu="))) {
             return true
         }
         if ((low.contains("/css/a/") || low.contains("/js/a/")) && pageUrl != null && host.isNotBlank() && !isSameSite(url, pageUrl)) {

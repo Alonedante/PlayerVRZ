@@ -612,6 +612,15 @@ object WebXrCompatBridge {
     if (mode === 'immersive-vr' || mode === 'inline') return Promise.resolve(true);
     return Promise.resolve(false);
   };
+  // Legacy WebXR 2018/2019 draft aliases still checked by AstalaVR / older Three.js / Video.js VR players
+  XRSystem.prototype.supportsSession = function(mode) {
+    return this.isSessionSupported(mode).then(function(ok) {
+      if (!ok) return Promise.reject(domError('NotSupportedError', 'Mode not supported: ' + mode));
+    });
+  };
+  XRSystem.prototype.requestDevice = function() {
+    return Promise.resolve(this);
+  };
   XRSystem.prototype.requestSession = function(mode, options) {
     if (mode !== 'immersive-vr' && mode !== 'inline') {
       return Promise.reject(domError('NotSupportedError', 'Mode not supported: ' + mode));

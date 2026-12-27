@@ -108,6 +108,7 @@ import io.playervrz.app.ui.theme.VrzSurface
 import io.playervrz.app.ui.theme.VrzSurface2
 import io.playervrz.app.ui.theme.VrzText
 import io.playervrz.app.ui.theme.VrzTextDim
+import io.playervrz.app.web.AdBlockEngine
 import io.playervrz.app.web.VrBrowserActivity
 import io.playervrz.app.web.WebPlayerActivity
 import kotlinx.coroutines.delay
@@ -140,6 +141,7 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
     private var initialForceHls = false
     private var retriedWithoutReferer = false
     private var retriedForceHls = false
+    private var didAutoDetectVrFormat = false
 
     private val currentSettings = mutableStateOf(PlayerVrzSettings())
     private val screenTypeState = mutableStateOf(ScreenType.FLAT)
@@ -286,12 +288,15 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
             isMutedState.value = s.startMuted
 
             val remembered = if (s.rememberMediaVrFormat) app.store.lookupMediaFormat(s.formatMemoryJson, mediaUri) else null
-            val detected = detectFormatFromTitle("$mediaTitle $mediaUri")
+            val detected = detectFormatFromTitle(mediaTitle, sourcePageUrl, mediaUri)
+            val isVrPlatform = AdBlockEngine.isDedicatedVrSite(sourcePageUrl) || AdBlockEngine.isDedicatedVrSite(mediaUri)
+            val useRemembered = remembered != null && !(isVrPlatform && remembered.screenType == ScreenType.FLAT && remembered.stereoType == StereoType.MONO)
             screenTypeState.value = ScreenType.entries.firstOrNull { it.key == extraScreen }
-                ?: remembered?.screenType ?: detected?.first ?: ScreenType.FLAT
+                ?: (if (useRemembered) remembered?.screenType else null) ?: detected?.first ?: ScreenType.FLAT
             stereoTypeState.value = StereoType.entries.firstOrNull { it.key == extraStereo }
-                ?: remembered?.stereoType ?: detected?.second ?: StereoType.MONO
-            eyeSwapState.value = remembered?.eyeSwap ?: s.eyeSwap
+                ?: (if (useRemembered) remembered?.stereoType else null) ?: detected?.second ?: StereoType.MONO
+            eyeSwapState.value = (if (useRemembered) remembered?.eyeSwap else null) ?: s.eyeSwap
+            if (detected != null) didAutoDetectVrFormat = true
 
             syncRendererConfig()
             initPlayer(s)
@@ -683,6 +688,22 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
                     if (videoSize.width > 0 && videoSize.height > 0) {
                         var ratio = (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) / videoSize.height.toFloat()
+                        if (!didAutoDetectVrFormat &&
+                            screenTypeState.value == ScreenType.FLAT &&
+                            stereoTypeState.value == StereoType.MONO &&
+                            ratio in 1.92f..2.08f &&
+                            videoSize.height >= 720
+                        ) {
+                            val combined = "$mediaTitle ${sourcePageUrl.orEmpty()} $mediaUri".lowercase()
+                            if (AdBlockEngine.isDedicatedVrSite(sourcePageUrl) ||
+                                combined.contains("vr180") || combined.contains("180") ||
+                                combined.contains("sbs") || combined.contains("astalavr")
+                            ) {
+                                screenTypeState.value = ScreenType.DOME_180
+                                stereoTypeState.value = StereoType.SBS
+                                didAutoDetectVrFormat = true
+                            }
+                        }
                         if (stereoTypeState.value == StereoType.SBS && ratio > 2.4f) ratio *= 0.5f
                         videoAspectState.floatValue = ratio.coerceIn(0.6f, 2.8f)
                         syncRendererConfig()
@@ -1024,10 +1045,11 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
         step3dFloatingHud(forceRedraw = true)
     }
 
-    private fun detectFormatFromTitle(text: String): Pair<ScreenType, StereoType>? {
-        val t = text.lowercase()
+    private fun detectFormatFromTitle(title: String, pageUrl: String? = null, uri: String? = null): Pair<ScreenType, StereoType>? {
+        val t = "$title ${pageUrl.orEmpty()} ${uri.orEmpty()}".lowercase()
+        val isDedicatedVr = AdBlockEngine.isDedicatedVrSite(pageUrl) || AdBlockEngine.isDedicatedVrSite(uri)
         val stereo = when {
-            t.contains("hsbs") || t.contains("sbs") || t.contains("lr_") || t.contains("_lr") || t.contains("3d-sbs") -> StereoType.SBS
+            t.contains("hsbs") || t.contains("sbs") || t.contains("lr_") || t.contains("_lr") || t.contains("3d-sbs") || isDedicatedVr -> StereoType.SBS
             t.contains("htb") || t.contains("tab") || t.contains("_tb") || t.contains("ou_") || t.contains("over-under") -> StereoType.TB
             else -> null
         }
@@ -1036,7 +1058,7 @@ class VrPlayerActivity : ComponentActivity(), SensorEventListener {
             t.contains("360") -> ScreenType.SPHERE_360
             t.contains("220") -> ScreenType.DOME_220
             t.contains("270") -> ScreenType.DOME_270
-            t.contains("vr180") || t.contains("180_") || t.contains("_180") || t.contains("180.") || t.contains("fisheye") -> ScreenType.DOME_180
+            t.contains("vr180") || t.contains("180_") || t.contains("_180") || t.contains("180.") || t.contains("fisheye") || isDedicatedVr -> ScreenType.DOME_180
             else -> null
         }
         if (screen == null && stereo == null) return null
